@@ -5,8 +5,8 @@ import {
   DocumentType,
   BilheteItem
 } from '../types';
-import { OBM_LIST, STATUS_LIST, LOCALIZACAO_LIST, TIPOS_PROCESSO_LIST } from '../data/initialData';
-import { getTodayISO, getDiasPrazoPorTipo, adicionarDiasAData, formatDateBR, formatCpfCnpj, PRAZOS_POR_TIPO, parseProcessoE27, extractProcessoNumero, CODIGOS_PROCESSO_LIST, getCodigoPorTipo, getTipoPorCodigo, getDescricaoCodigoSST, deriveListaBilhetes, buildDetalhesSSTWithBilhetes, calcularPrazoProcesso, LIMITE_MAX_BILHETES_PROCESSO } from '../utils/helpers';
+import { OBM_LIST, STATUS_LIST, DETALHE_STATUS_LIST, LOCALIZACAO_LIST, TIPOS_PROCESSO_LIST } from '../data/initialData';
+import { getTodayISO, getDiasPrazoPorTipo, adicionarDiasAData, formatDateBR, formatCpfCnpj, PRAZOS_POR_TIPO, parseProcessoE27, extractProcessoNumero, CODIGOS_PROCESSO_LIST, getCodigoPorTipo, getTipoPorCodigo, getDescricaoCodigoSST, deriveListaBilhetes, buildDetalhesSSTWithBilhetes, calcularPrazoProcesso, calcularDiasDecorridosBilhete, LIMITE_MAX_BILHETES_PROCESSO, normalizeToISODate, diffDaysISO, SubStatusAnalise, isEmAnaliseStatus, inferSubStatusFromBilhetes, resolveProcessStatusDisplay } from '../utils/helpers';
 import { cleanProcessLinkValue } from '../utils/processLinks';
 import { 
   X, 
@@ -18,6 +18,7 @@ import {
   Calendar, 
   Plus, 
   Trash2, 
+  Edit3,
   AlertCircle,
   ShieldCheck,
   Check,
@@ -54,12 +55,14 @@ interface RecordModalInitialState {
   dataAoDiretor: string;
   showDocGeradoFields: boolean;
   dataPronto: string;
+  dataEntregue: string;
   outrosBilhetes: string;
   processoAntigo: string;
   numDocAntigo: string;
   processoSeguinte: string;
   showVinculosFields: boolean;
   status: StatusType;
+  subStatusAnalise: SubStatusAnalise;
   tipoDocumento: DocumentType;
   obm: string;
   dataExpedicao: string;
@@ -145,12 +148,14 @@ function buildInitialModalState(
       dataAoDiretor: '',
       showDocGeradoFields: false,
       dataPronto: '',
+      dataEntregue: '',
       outrosBilhetes: '',
       processoAntigo: '',
       numDocAntigo: '',
       processoSeguinte: '',
       showVinculosFields: false,
       status: 'EM ANÁLISE',
+      subStatusAnalise: '',
       tipoDocumento: 'Notificação',
       obm: '10º GBM - ANGRA DOS REIS',
       dataExpedicao: hojeISO,
@@ -168,7 +173,7 @@ function buildInitialModalState(
       proprietarioDoc: '',
       proprietarioTelefone: '',
       listaBilhetes: [],
-      novoBilheteData: hojeISO,
+      novoBilheteData: new Date().toLocaleDateString('pt-BR'),
       novoBilheteAutor: 'Fiscal SST 10º GBM',
       fiscalResponsavel: '',
       matriculaFiscal: '',
@@ -276,13 +281,15 @@ function buildInitialModalState(
     docGerado: editDocGerado,
     dataAoDiretor: editDataAoDiretorISO,
     showDocGeradoFields: Boolean(editDocGerado.trim() || editDataAoDiretorISO || rawEditDataAoDiretor.trim()),
-    dataPronto: editingRecord.detalhesSST?.dataPronto || '',
+    dataPronto: normalizeToISODate(editingRecord.detalhesSST?.dataPronto, parseInt(fallbackAnoEdit, 10) || undefined),
+    dataEntregue: normalizeToISODate(editingRecord.detalhesSST?.dataEntregue, parseInt(fallbackAnoEdit, 10) || undefined),
     outrosBilhetes: editingRecord.detalhesSST?.outrosBilhetes || '',
     processoAntigo: cleanAntigo,
     numDocAntigo: cleanNumDocAntigo,
     processoSeguinte: cleanSeguinte,
     showVinculosFields: Boolean(cleanAntigo || cleanNumDocAntigo || cleanSeguinte),
-    status: editingRecord.status,
+    status: resolveProcessStatusDisplay(editingRecord).mainStatus as StatusType,
+    subStatusAnalise: resolveProcessStatusDisplay(editingRecord).subStatusAnalise,
     tipoDocumento: editingRecord.tipoDocumento,
     obm: editingRecord.obm || '10º GBM - ANGRA DOS REIS',
     dataExpedicao: entradaISO,
@@ -300,7 +307,7 @@ function buildInitialModalState(
     proprietarioDoc: propDocEdit,
     proprietarioTelefone: editingRecord.proprietario?.telefone || '',
     listaBilhetes: deriveListaBilhetes(editingRecord.id, editingRecord.detalhesSST),
-    novoBilheteData: hojeISO,
+    novoBilheteData: new Date().toLocaleDateString('pt-BR'),
     novoBilheteAutor: editingRecord.fiscalResponsavel?.trim() || 'Fiscal SST 10º GBM',
     fiscalResponsavel: editingRecord.fiscalResponsavel || '',
     matriculaFiscal: editingRecord.matriculaFiscal || '',
@@ -348,12 +355,14 @@ export const RecordModal: React.FC<RecordModalProps> = ({
   const [dataAoDiretor, setDataAoDiretor] = useState(init.dataAoDiretor);
   const [showDocGeradoFields, setShowDocGeradoFields] = useState(init.showDocGeradoFields);
   const [dataPronto, setDataPronto] = useState(init.dataPronto);
+  const [dataEntregue, setDataEntregue] = useState(init.dataEntregue);
   const [outrosBilhetes, setOutrosBilhetes] = useState(init.outrosBilhetes);
   const [processoAntigo, setProcessoAntigo] = useState(init.processoAntigo);
   const [numDocAntigo, setNumDocAntigo] = useState(init.numDocAntigo);
   const [processoSeguinte, setProcessoSeguinte] = useState(init.processoSeguinte);
   const [showVinculosFields, setShowVinculosFields] = useState(init.showVinculosFields);
   const [status, setStatus] = useState<StatusType>(init.status);
+  const [subStatusAnalise, setSubStatusAnalise] = useState<SubStatusAnalise>(init.subStatusAnalise);
   const [tipoDocumento, setTipoDocumento] = useState<DocumentType>(init.tipoDocumento);
   const [obm, setObm] = useState(init.obm);
   const [dataExpedicao, setDataExpedicao] = useState(init.dataExpedicao);
@@ -378,12 +387,13 @@ export const RecordModal: React.FC<RecordModalProps> = ({
   // Controle e Relação de Bilhetes do Processo (Seção 4)
   const [listaBilhetes, setListaBilhetes] = useState<BilheteItem[]>(init.listaBilhetes);
   const [isAddingBilheteModal, setIsAddingBilheteModal] = useState(false);
+  const [editingBilheteTarget, setEditingBilheteTarget] = useState<{ bilhete: BilheteItem; index: number } | null>(null);
   const [novoDetalheTipo, setNovoDetalheTipo] = useState<'BILHETE' | 'RETORNO'>('BILHETE');
+  const [novoBilheteNumero, setNovoBilheteNumero] = useState<string>('');
   const [novoBilheteData, setNovoBilheteData] = useState(init.novoBilheteData);
-  const [novoBilheteDias, setNovoBilheteDias] = useState('0');
-  const [novoBilheteStatus, setNovoBilheteStatus] = useState('EM ANÁLISE');
   const [novoBilheteAutor, setNovoBilheteAutor] = useState(init.novoBilheteAutor);
   const [novoBilheteDespacho, setNovoBilheteDespacho] = useState('');
+  const [bilheteFormError, setBilheteFormError] = useState<string | null>(null);
 
   // Fiscalização (Totalmente editável pelo usuário sem dados inventados)
   const [fiscalResponsavel, setFiscalResponsavel] = useState(init.fiscalResponsavel);
@@ -653,7 +663,8 @@ export const RecordModal: React.FC<RecordModalProps> = ({
       setDocGerado(editDocGerado);
       setDataAoDiretor(editDataAoDiretorISO);
       setShowDocGeradoFields(Boolean(editDocGerado.trim() || editDataAoDiretorISO || rawEditDataAoDiretor.trim()));
-      setDataPronto(editingRecord.detalhesSST?.dataPronto || '');
+      setDataPronto(normalizeToISODate(editingRecord.detalhesSST?.dataPronto, parseInt(fallbackAnoDoc, 10) || undefined));
+      setDataEntregue(normalizeToISODate(editingRecord.detalhesSST?.dataEntregue, parseInt(fallbackAnoDoc, 10) || undefined));
       setOutrosBilhetes(editingRecord.detalhesSST?.outrosBilhetes || '');
       const cleanAntigo = cleanProcessLinkValue(editingRecord.detalhesSST?.processoAntigo);
       const cleanNumDocAntigo = cleanProcessLinkValue(editingRecord.detalhesSST?.numDocAntigo);
@@ -662,7 +673,9 @@ export const RecordModal: React.FC<RecordModalProps> = ({
       setNumDocAntigo(cleanNumDocAntigo);
       setProcessoSeguinte(cleanSeguinte);
       setShowVinculosFields(Boolean(cleanAntigo || cleanNumDocAntigo || cleanSeguinte));
-      setStatus(editingRecord.status);
+      const resolvedEditStatus = resolveProcessStatusDisplay(editingRecord);
+      setStatus(resolvedEditStatus.mainStatus as StatusType);
+      setSubStatusAnalise(resolvedEditStatus.subStatusAnalise);
       setTipoDocumento(editingRecord.tipoDocumento);
       setObm(editingRecord.obm || '10º GBM - ANGRA DOS REIS');
       
@@ -711,12 +724,13 @@ export const RecordModal: React.FC<RecordModalProps> = ({
 
       setListaBilhetes(deriveListaBilhetes(editingRecord.id, editingRecord.detalhesSST));
       setIsAddingBilheteModal(false);
+      setEditingBilheteTarget(null);
       setNovoDetalheTipo('BILHETE');
-      setNovoBilheteData(getTodayISO());
-      setNovoBilheteDias('0');
-      setNovoBilheteStatus('EM ANÁLISE');
+      setNovoBilheteNumero('');
+      setNovoBilheteData(new Date().toLocaleDateString('pt-BR'));
       setNovoBilheteAutor(editingRecord.fiscalResponsavel?.trim() || 'Fiscal SST 10º GBM');
       setNovoBilheteDespacho('');
+      setBilheteFormError(null);
 
       setExigencias(editingRecord.exigencias || []);
       setObservacoes(editingRecord.observacoes || '');
@@ -743,12 +757,14 @@ export const RecordModal: React.FC<RecordModalProps> = ({
       setDataAoDiretor('');
       setShowDocGeradoFields(false);
       setDataPronto('');
+      setDataEntregue('');
       setOutrosBilhetes('');
       setProcessoAntigo('');
       setNumDocAntigo('');
       setProcessoSeguinte('');
       setShowVinculosFields(false);
       setStatus('EM ANÁLISE');
+      setSubStatusAnalise('');
       setTipoDocumento('Notificação');
       setObm('10º GBM - ANGRA DOS REIS');
       setDataExpedicao(hojeISO);
@@ -776,12 +792,13 @@ export const RecordModal: React.FC<RecordModalProps> = ({
 
       setListaBilhetes([]);
       setIsAddingBilheteModal(false);
+      setEditingBilheteTarget(null);
       setNovoDetalheTipo('BILHETE');
-      setNovoBilheteData(hojeISO);
-      setNovoBilheteDias('0');
-      setNovoBilheteStatus('EM ANÁLISE');
+      setNovoBilheteNumero('');
+      setNovoBilheteData(new Date().toLocaleDateString('pt-BR'));
       setNovoBilheteAutor('Fiscal SST 10º GBM');
       setNovoBilheteDespacho('');
+      setBilheteFormError(null);
 
       setExigencias([]);
       setObservacoes('');
@@ -802,7 +819,23 @@ export const RecordModal: React.FC<RecordModalProps> = ({
     setExigencias((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const recalcDeadlineForLista = (nextLista: BilheteItem[]) => {
+  const getNextNumeroForTipo = (tipo: 'BILHETE' | 'RETORNO', lista: BilheteItem[]): string => {
+    const count = lista.filter((item) => {
+      if (tipo === 'RETORNO') {
+        return item.tipoDetalhe === 'RETORNO' || item.tipo === 'ultimo' || /retorno/i.test(item.rotulo || '');
+      }
+      return item.tipoDetalhe === 'BILHETE' || (!item.tipoDetalhe && item.tipo !== 'ultimo' && !/retorno/i.test(item.rotulo || ''));
+    }).length;
+    return String(count + 1);
+  };
+
+  const listaBilhetesExibicao: BilheteItem[] = listaBilhetes.map((b) =>
+    b.autoContagemDias
+      ? { ...b, dias: calcularDiasDecorridosBilhete(b.data, dataPronto.trim()) }
+      : b
+  );
+
+  const recalcDeadlineForLista = (nextLista: BilheteItem[], nextOutrosOverride?: string) => {
     const calc = calcularPrazoProcesso({
       dataEntrada: dataExpedicao,
       tipoProcesso,
@@ -810,7 +843,7 @@ export const RecordModal: React.FC<RecordModalProps> = ({
       detalhesSST: buildDetalhesSSTWithBilhetes(
         { ...(editingRecord?.detalhesSST || {}), dataPronto: dataPronto.trim() },
         nextLista,
-        outrosBilhetes.trim()
+        (nextOutrosOverride !== undefined ? nextOutrosOverride : outrosBilhetes).trim()
       ),
     });
     if (calc.dataLimiteISO) {
@@ -818,8 +851,41 @@ export const RecordModal: React.FC<RecordModalProps> = ({
     }
   };
 
-  const handleAddBilheteInModal = () => {
-    if (!novoBilheteData.trim()) return;
+  const handleStartEditBilheteModal = (bilhete: BilheteItem, index: number) => {
+    const tipoDetectado: 'BILHETE' | 'RETORNO' =
+      bilhete.tipoDetalhe === 'RETORNO' ||
+      bilhete.tipo === 'ultimo' ||
+      /retorno/i.test(bilhete.rotulo || '')
+        ? 'RETORNO'
+        : 'BILHETE';
+
+    const rotuloTrim = (bilhete.rotulo || '').trim();
+    const matchNum =
+      rotuloTrim.match(/^(?:Bilhete|Retorno)\s+([A-Z0-9-]+)$/i)?.[1] ||
+      rotuloTrim.match(/^(\d+)º/)?.[1] ||
+      String(index + 1);
+
+    setEditingBilheteTarget({ bilhete, index });
+    setNovoDetalheTipo(tipoDetectado);
+    setNovoBilheteNumero(matchNum.toUpperCase());
+    setNovoBilheteData(
+      bilhete.data ? formatDateBR(bilhete.data) : new Date().toLocaleDateString('pt-BR')
+    );
+    setNovoBilheteAutor(
+      bilhete.autor?.trim() || fiscalResponsavel.trim() || 'Fiscal SST 10º GBM'
+    );
+    setNovoBilheteDespacho(bilhete.despacho || '');
+    setBilheteFormError(null);
+    setIsAddingBilheteModal(true);
+  };
+
+  const handleSaveBilheteInModal = () => {
+    setBilheteFormError(null);
+    if (!novoBilheteData.trim()) {
+      setBilheteFormError('Informe a data do bilhete ou retorno (DD/MM/AAAA).');
+      return;
+    }
+
     const totalBilhetesAtuais = listaBilhetes.filter(
       (b) =>
         b.tipoDetalhe === 'BILHETE' ||
@@ -828,14 +894,72 @@ export const RecordModal: React.FC<RecordModalProps> = ({
           !/retorno/i.test(b.rotulo || '') &&
           !/retorno/i.test(b.statusOuParecer || ''))
     ).length;
-    if (novoDetalheTipo === 'BILHETE' && totalBilhetesAtuais >= LIMITE_MAX_BILHETES_PROCESSO) {
+
+    if (!editingBilheteTarget && novoDetalheTipo === 'BILHETE' && totalBilhetesAtuais >= LIMITE_MAX_BILHETES_PROCESSO) {
+      setBilheteFormError(`Limite máximo de ${LIMITE_MAX_BILHETES_PROCESSO} bilhetes por processo atingido.`);
       return;
     }
+
     const dataFormatada = formatDateBR(novoBilheteData.trim());
+    const diasCalculados = calcularDiasDecorridosBilhete(dataFormatada, dataPronto.trim());
     const proximoNumero = listaBilhetes.length + 1;
-    const detalheRotulo =
-      novoDetalheTipo === 'RETORNO' ? `Retorno ${proximoNumero}` : `Bilhete ${proximoNumero}`;
+    const numeroFinal = novoBilheteNumero.trim() || getNextNumeroForTipo(novoDetalheTipo, listaBilhetes);
+    const detalheRotulo = novoDetalheTipo === 'RETORNO' ? `Retorno ${numeroFinal}` : `Bilhete ${numeroFinal}`;
+    const parecerFinal = `${novoDetalheTipo} ${numeroFinal}`.toUpperCase();
     const autorRegistro = novoBilheteAutor.trim() || fiscalResponsavel.trim() || 'Fiscal SST 10º GBM';
+
+    if (editingBilheteTarget) {
+      const targetIdx = editingBilheteTarget.index;
+      const oldItem = editingBilheteTarget.bilhete;
+      const oldWasBilhete =
+        oldItem.tipoDetalhe === 'BILHETE' ||
+        (oldItem.tipoDetalhe !== 'RETORNO' &&
+          oldItem.tipo !== 'ultimo' &&
+          !/retorno/i.test(oldItem.rotulo || '') &&
+          !/retorno/i.test(oldItem.statusOuParecer || ''));
+      const preservedOrigem =
+        novoDetalheTipo === 'RETORNO'
+          ? oldItem.dataBilheteOrigem || (oldWasBilhete && oldItem.data ? formatDateBR(oldItem.data) : undefined)
+          : undefined;
+      const { dataBilheteOrigem: _ignoredOrigem, ...oldItemWithoutOrigem } = oldItem;
+
+      const updatedItem: BilheteItem = {
+        ...oldItemWithoutOrigem,
+        tipo: novoDetalheTipo === 'RETORNO' ? 'ultimo' : oldItem.tipo === 'primeiro' ? 'primeiro' : 'intermediario',
+        tipoDetalhe: novoDetalheTipo,
+        rotulo: detalheRotulo,
+        data: dataFormatada,
+        ...(preservedOrigem ? { dataBilheteOrigem: preservedOrigem } : {}),
+        dias: String(diasCalculados),
+        autoContagemDias: true,
+        statusOuParecer: parecerFinal,
+        despacho: novoBilheteDespacho.trim() || `${detalheRotulo} atualizado por ${autorRegistro}.`,
+        autor: autorRegistro,
+      };
+
+      const novaLista = listaBilhetes.map((item, idx) =>
+        idx === targetIdx ? updatedItem : item
+      );
+      const shouldUpdateOutros =
+        targetIdx === novaLista.length - 1 ||
+        novoDetalheTipo === 'RETORNO' ||
+        outrosBilhetes.trim() === (oldItem.statusOuParecer || '').trim();
+      const nextOutros = shouldUpdateOutros ? parecerFinal : outrosBilhetes;
+
+      setListaBilhetes(novaLista);
+      setOutrosBilhetes(nextOutros);
+      if (isEmAnaliseStatus(status)) {
+        setStatus('EM ANÁLISE');
+        setSubStatusAnalise(novoDetalheTipo === 'RETORNO' ? 'RETORNANDO' : 'AGUARDANDO');
+      }
+      recalcDeadlineForLista(novaLista, nextOutros);
+      setIsAddingBilheteModal(false);
+      setEditingBilheteTarget(null);
+      setNovoBilheteNumero('');
+      setNovoBilheteDespacho('');
+      return;
+    }
+
     const novoItem: BilheteItem = {
       id: `b-manual-${Date.now()}`,
       ordem: proximoNumero,
@@ -843,23 +967,62 @@ export const RecordModal: React.FC<RecordModalProps> = ({
       tipoDetalhe: novoDetalheTipo,
       rotulo: detalheRotulo,
       data: dataFormatada,
-      dias: novoBilheteDias.trim() || '0',
+      dias: String(diasCalculados),
       autoContagemDias: true,
-      statusOuParecer: novoBilheteStatus.trim() || (novoDetalheTipo === 'RETORNO' ? `RETORNO ${proximoNumero}` : `BILHETE ${proximoNumero}`),
+      statusOuParecer: parecerFinal,
       despacho: novoBilheteDespacho.trim() || `${detalheRotulo} registrado por ${autorRegistro}.`,
       autor: autorRegistro,
     };
+
     const nextLista = [...listaBilhetes, novoItem];
+    const nextOutros = parecerFinal || outrosBilhetes;
     setListaBilhetes(nextLista);
-    recalcDeadlineForLista(nextLista);
+    setOutrosBilhetes(nextOutros);
+    if (isEmAnaliseStatus(status)) {
+      setStatus('EM ANÁLISE');
+      setSubStatusAnalise(novoDetalheTipo === 'RETORNO' ? 'RETORNANDO' : 'AGUARDANDO');
+    }
+    recalcDeadlineForLista(nextLista, nextOutros);
     setIsAddingBilheteModal(false);
+    setEditingBilheteTarget(null);
+    setNovoBilheteNumero('');
     setNovoBilheteDespacho('');
   };
 
   const handleRemoveBilheteInModal = (index: number) => {
+    const removedItem = listaBilhetes[index];
     const nextLista = listaBilhetes.filter((_, idx) => idx !== index);
+    const deletedStatus = (removedItem?.statusOuParecer || '').trim();
+    const nextOutros =
+      nextLista.length === 0
+        ? ''
+        : deletedStatus && deletedStatus === outrosBilhetes.trim()
+        ? (nextLista[nextLista.length - 1]?.statusOuParecer || '')
+        : outrosBilhetes;
+
     setListaBilhetes(nextLista);
-    recalcDeadlineForLista(nextLista);
+    setOutrosBilhetes(nextOutros);
+    if (isEmAnaliseStatus(status)) {
+      setStatus('EM ANÁLISE');
+      setSubStatusAnalise(
+        nextLista.length === 0
+          ? ''
+          : inferSubStatusFromBilhetes(
+              { outrosBilhetes: nextOutros, listaBilhetes: nextLista },
+              editingRecord?.id || 'modal'
+            )
+      );
+    }
+    recalcDeadlineForLista(nextLista, nextOutros);
+    if (editingBilheteTarget?.index === index) {
+      setEditingBilheteTarget(null);
+      setIsAddingBilheteModal(false);
+    } else if (editingBilheteTarget && editingBilheteTarget.index > index) {
+      setEditingBilheteTarget({
+        bilhete: editingBilheteTarget.bilhete,
+        index: editingBilheteTarget.index - 1,
+      });
+    }
   };
 
   const validate = (): boolean => {
@@ -901,15 +1064,44 @@ export const RecordModal: React.FC<RecordModalProps> = ({
       processoAdministrativo.trim() ||
       (parsedE27?.formattedE27 ? parsedE27.formattedE27 : undefined);
 
+    const dataEntregueTrim = dataEntregue.trim();
+    const dataEntregueFormatted = dataEntregueTrim
+      ? (/^\d{4}-\d{2}-\d{2}$/.test(dataEntregueTrim) ? formatDateBR(dataEntregueTrim) : dataEntregueTrim)
+      : '';
+    const dataProntoTrim = dataPronto.trim();
+    const dataProntoFormatted = dataProntoTrim
+      ? (/^\d{4}-\d{2}-\d{2}$/.test(dataProntoTrim) ? formatDateBR(dataProntoTrim) : dataProntoTrim)
+      : '';
+    const entregaISO = normalizeToISODate(dataEntregueTrim, parseInt(dataExpedicao.slice(0, 4), 10) || undefined);
+    const prontoISO = normalizeToISODate(dataProntoTrim, parseInt(dataExpedicao.slice(0, 4), 10) || undefined);
+    const diasEntregaCalc =
+      entregaISO && prontoISO && entregaISO >= prontoISO
+        ? String(diffDaysISO(prontoISO, entregaISO))
+        : entregaISO
+        ? (editingRecord?.detalhesSST?.diasEntrega ?? '')
+        : '';
+
+    const finalMainStatus: StatusType = isEmAnaliseStatus(status) ? 'EM ANÁLISE' : status;
+    const finalSituacaoSST =
+      finalMainStatus === 'EM ANÁLISE'
+        ? (subStatusAnalise || 'EM ANÁLISE')
+        : (!editingRecord ||
+            finalMainStatus !== editingRecord.status ||
+            !editingRecord.detalhesSST?.situacao ||
+            isEmAnaliseStatus(editingRecord.detalhesSST.situacao)
+            ? finalMainStatus
+            : editingRecord.detalhesSST.situacao);
+    const statusLogLabel =
+      finalMainStatus === 'EM ANÁLISE' && subStatusAnalise
+        ? `EM ANÁLISE (${subStatusAnalise})`
+        : finalMainStatus;
+
     const nextDetalhesSST = buildDetalhesSSTWithBilhetes(
       {
         ...(editingRecord?.detalhesSST || {}),
         codigo: finalCodigoSST,
         entradaSST: formatDateBR(dataExpedicao),
-        situacao:
-          !editingRecord || status !== editingRecord.status || !editingRecord.detalhesSST?.situacao
-            ? status
-            : editingRecord.detalhesSST.situacao,
+        situacao: finalSituacaoSST,
         localizacao: localizacao.trim(),
         docGerado: docGerado.trim(),
         dataAoDiretor: dataAoDiretor.trim()
@@ -918,20 +1110,22 @@ export const RecordModal: React.FC<RecordModalProps> = ({
         aoDiretor: dataAoDiretor.trim()
           ? (/^\d{4}-\d{2}-\d{2}$/.test(dataAoDiretor.trim()) ? formatDateBR(dataAoDiretor.trim()) : dataAoDiretor.trim())
           : '',
-        dataPronto: dataPronto.trim(),
+        dataPronto: dataProntoFormatted,
+        dataEntregue: dataEntregueFormatted,
+        diasEntrega: diasEntregaCalc,
         outrosBilhetes: outrosBilhetes.trim(),
         processoAntigo: cleanProcessLinkValue(processoAntigo),
         numDocAntigo: cleanProcessLinkValue(numDocAntigo).toUpperCase(),
         processoSeguinte: cleanProcessLinkValue(processoSeguinte),
       },
-      listaBilhetes,
+      listaBilhetesExibicao,
       outrosBilhetes.trim()
     );
 
     const prazoRecalc = calcularPrazoProcesso({
       dataEntrada: dataExpedicao,
       tipoProcesso: tipoProcesso.trim() || 'Processo de Regularização',
-      status,
+      status: finalMainStatus,
       detalhesSST: nextDetalhesSST,
     });
     const finalDataValidade =
@@ -951,7 +1145,7 @@ export const RecordModal: React.FC<RecordModalProps> = ({
       requerenteCpfCnpj: requerenteCpfCnpj.trim(),
       tipoProcesso: tipoProcesso.trim() || 'Processo de Regularização',
       origem: origem.trim() || obm,
-      status,
+      status: finalMainStatus,
       tipoDocumento,
       obm,
       dataExpedicao,
@@ -995,8 +1189,8 @@ export const RecordModal: React.FC<RecordModalProps> = ({
               autor: fiscalResponsavel.trim() || 'Operador do Sistema',
               acao: 'Alteração de Processo',
               detalhes: justificativaAlteracao.trim()
-                ? `Edição de ${formattedProcesso ? `processo ${formattedProcesso}` : 'processo (S/N)'}: ${justificativaAlteracao}. Status atual: ${status}.`
-                : `Dados do ${formattedProcesso ? `processo ${formattedProcesso}` : 'processo (S/N)'} atualizados. Novo status: ${status}.`,
+                ? `Edição de ${formattedProcesso ? `processo ${formattedProcesso}` : 'processo (S/N)'}: ${justificativaAlteracao}. Status atual: ${statusLogLabel}.`
+                : `Dados do ${formattedProcesso ? `processo ${formattedProcesso}` : 'processo (S/N)'} atualizados. Novo status: ${statusLogLabel}.`,
             },
             ...(editingRecord.historico || []),
           ]
@@ -1006,7 +1200,7 @@ export const RecordModal: React.FC<RecordModalProps> = ({
               data: `${new Date().toLocaleDateString('pt-BR')} ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`,
               autor: fiscalResponsavel.trim() || 'Operador do Sistema',
               acao: 'Abertura de Processo',
-              detalhes: `${formattedProcesso ? `Processo ${formattedProcesso}` : 'Processo (S/N)'} autuado. Requerente: ${requerente || edificacao}. Status: ${status}.`,
+              detalhes: `${formattedProcesso ? `Processo ${formattedProcesso}` : 'Processo (S/N)'} autuado. Requerente: ${requerente || edificacao}. Status: ${statusLogLabel}.`,
             },
           ],
       criadoEm: editingRecord ? editingRecord.criadoEm : new Date().toISOString(),
@@ -1488,11 +1682,10 @@ export const RecordModal: React.FC<RecordModalProps> = ({
                   Data do Pronto (Fim da contagem)
                 </label>
                 <input
-                  type="text"
+                  type="date"
                   value={dataPronto}
                   onChange={(e) => setDataPronto(e.target.value)}
-                  placeholder="Ex: 13/01/2026 ou 13/01"
-                  className="w-full px-3 py-2 text-xs bg-emerald-50/60 border border-emerald-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/20 text-emerald-950 font-mono font-semibold"
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-600 text-slate-900 font-mono font-bold"
                 />
                 <p className="text-[11px] text-emerald-700 font-medium mt-1">Interrompe a contagem dos dias</p>
               </div>
@@ -1503,7 +1696,21 @@ export const RecordModal: React.FC<RecordModalProps> = ({
                 </label>
                 <select
                   value={status}
-                  onChange={(e) => setStatus(e.target.value as StatusType)}
+                  onChange={(e) => {
+                    const nextSt = e.target.value as StatusType;
+                    setStatus(nextSt);
+                    if (isEmAnaliseStatus(nextSt)) {
+                      setSubStatusAnalise((prev) =>
+                        prev ||
+                        inferSubStatusFromBilhetes(
+                          { outrosBilhetes: outrosBilhetes.trim(), listaBilhetes },
+                          editingRecord?.id || 'modal'
+                        )
+                      );
+                    } else {
+                      setSubStatusAnalise('');
+                    }
+                  }}
                   className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 text-slate-800 font-bold cursor-pointer"
                 >
                   {status && !STATUS_LIST.includes(status) && (
@@ -1517,21 +1724,15 @@ export const RecordModal: React.FC<RecordModalProps> = ({
                 </select>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  OUTROS BILHETES / Parecer
-                </label>
-                <input
-                  type="text"
-                  value={outrosBilhetes}
-                  onChange={(e) => setOutrosBilhetes(e.target.value.toUpperCase())}
-                  placeholder="Ex: GERADO DI, FINALIZADO, RETORNO..."
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 text-slate-900 font-semibold"
-                />
-                <p className="text-[11px] text-slate-500 mt-1">Figura abaixo do Status na tabela</p>
-              </div>
+              <datalist id="modal-outros-bilhetes-sugestoes">
+                {DETALHE_STATUS_LIST.map((opt) => (
+                  <option key={opt} value={opt} />
+                ))}
+                <option value="GERADO DI" />
+                <option value="FINALIZADO" />
+              </datalist>
 
-              <div>
+              <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Localização do Processo <span className="text-red-600">*</span>
                 </label>
@@ -1550,6 +1751,310 @@ export const RecordModal: React.FC<RecordModalProps> = ({
                   ))}
                 </select>
               </div>
+
+              {(() => {
+                const ultimoRegistroBilhete =
+                  listaBilhetesExibicao.length > 0
+                    ? listaBilhetesExibicao[listaBilhetesExibicao.length - 1]
+                    : null;
+                const totalBilhetes = listaBilhetesExibicao.filter(
+                  (b) =>
+                    b.tipoDetalhe === 'BILHETE' ||
+                    (b.tipoDetalhe !== 'RETORNO' &&
+                      b.tipo !== 'ultimo' &&
+                      !/retorno/i.test(b.rotulo || '') &&
+                      !/retorno/i.test(b.statusOuParecer || ''))
+                ).length;
+                const totalRetornos = listaBilhetesExibicao.length - totalBilhetes;
+                const ultimoEhRetorno = Boolean(
+                  ultimoRegistroBilhete &&
+                    (ultimoRegistroBilhete.tipoDetalhe === 'RETORNO' ||
+                      ultimoRegistroBilhete.tipo === 'ultimo' ||
+                      /retorno/i.test(ultimoRegistroBilhete.rotulo || '') ||
+                      /retorno/i.test(ultimoRegistroBilhete.statusOuParecer || ''))
+                );
+                const tituloAtual = ultimoRegistroBilhete
+                  ? (ultimoRegistroBilhete.statusOuParecer || ultimoRegistroBilhete.rotulo || '').toUpperCase()
+                  : outrosBilhetes.trim() || 'Análise Inicial';
+
+                if (isEmAnaliseStatus(status)) {
+                  return (
+                    <div className="sm:col-span-4 bg-sky-50/70 border border-sky-200 rounded-lg p-3.5 space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <span className="text-xs font-bold text-slate-900 block">
+                            Sub-status de &ldquo;EM ANÁLISE&rdquo;
+                          </span>
+                          <p className="text-[11px] text-slate-600 mt-0.5">
+                            AGUARDANDO indica bilhete emitido em aberto · RETORNANDO indica retorno registrado (atualizado pelos bilhetes).
+                          </p>
+                        </div>
+                        <div className="inline-flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setSubStatusAnalise('')}
+                            className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                              subStatusAnalise === ''
+                                ? 'bg-slate-800 text-white border-slate-800 shadow-2xs'
+                                : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            Análise Inicial
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSubStatusAnalise('AGUARDANDO')}
+                            className={`px-2.5 py-1.5 text-[11px] font-bold rounded-md border transition-colors cursor-pointer ${
+                              subStatusAnalise === 'AGUARDANDO'
+                                ? 'bg-sky-700 text-white border-sky-700 shadow-2xs'
+                                : 'bg-white text-sky-800 border-sky-300 hover:bg-sky-100'
+                            }`}
+                          >
+                            AGUARDANDO
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSubStatusAnalise('RETORNANDO')}
+                            className={`px-2.5 py-1.5 text-[11px] font-bold rounded-md border transition-colors cursor-pointer ${
+                              subStatusAnalise === 'RETORNANDO'
+                                ? 'bg-blue-700 text-white border-blue-700 shadow-2xs'
+                                : 'bg-white text-blue-800 border-blue-300 hover:bg-blue-100'
+                            }`}
+                          >
+                            RETORNANDO
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2.5 border-t border-sky-200/80 items-start">
+                        <div className="bg-white/90 border border-sky-200 rounded-lg px-3 py-2 space-y-1">
+                          <span className="text-[11px] font-semibold text-slate-600 block">
+                            Bilhete / Retorno em que estamos atualmente
+                          </span>
+                          {ultimoRegistroBilhete ? (
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-bold border ${
+                                  ultimoEhRetorno
+                                    ? 'bg-blue-50 text-blue-900 border-blue-200'
+                                    : 'bg-sky-50 text-sky-900 border-sky-200'
+                                }`}
+                              >
+                                {tituloAtual}
+                              </span>
+                              {ultimoRegistroBilhete.data && (
+                                <span className="text-[11px] font-mono font-semibold text-slate-700">
+                                  em {formatDateBR(ultimoRegistroBilhete.data)}
+                                </span>
+                              )}
+                              {ultimoRegistroBilhete.dias !== undefined && ultimoRegistroBilhete.dias !== '' && (
+                                <span className="text-[11px] font-mono text-slate-600">
+                                  ({ultimoRegistroBilhete.dias}d inclusivo)
+                                </span>
+                              )}
+                            </div>
+                          ) : outrosBilhetes.trim() ? (
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-sky-50 text-sky-900 border border-sky-200">
+                                {outrosBilhetes.trim()}
+                              </span>
+                              <span className="text-[11px] text-slate-500">
+                                Sem data detalhada na lista de bilhetes
+                              </span>
+                            </div>
+                          ) : (
+                            <p className="text-xs font-medium text-slate-500 pt-0.5">
+                              Nenhum bilhete ou retorno lançado ainda (análise inicial).
+                            </p>
+                          )}
+                          <p className="text-[11px] text-slate-500">
+                            Total registrado: <strong className="text-slate-700">{totalBilhetes}</strong> bilhete(s) · <strong className="text-slate-700">{totalRetornos}</strong> retorno(s)
+                          </p>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            OUTROS BILHETES / Sub-status Bilhete
+                          </label>
+                          <input
+                            type="text"
+                            list="modal-outros-bilhetes-sugestoes"
+                            value={outrosBilhetes}
+                            onChange={(e) => {
+                              const val = e.target.value.toUpperCase();
+                              setOutrosBilhetes(val);
+                              if (val.includes('RETORNO')) {
+                                setSubStatusAnalise('RETORNANDO');
+                              } else if (val.includes('BILHETE')) {
+                                setSubStatusAnalise('AGUARDANDO');
+                              } else if (!val.trim() && listaBilhetes.length === 0) {
+                                setSubStatusAnalise('');
+                              }
+                            }}
+                            placeholder="Ex: BILHETE 1, RETORNO 1, BILHETE 2..."
+                            className="w-full px-3 py-2 text-xs bg-white border border-sky-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 text-slate-900 font-semibold"
+                          />
+                          <p className="text-[11px] text-slate-500 mt-1">
+                            Sub-status exibido abaixo de EM ANÁLISE na tabela
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                const statusUpper = String(status || '').toUpperCase();
+                const isIndef = statusUpper.includes('INDEFERID');
+                const isAprov = statusUpper.includes('APROVAD') || statusUpper.includes('DEFERID');
+                const panelClass = isIndef
+                  ? 'bg-rose-50/70 border-rose-200'
+                  : isAprov
+                  ? 'bg-emerald-50/60 border-emerald-200'
+                  : 'bg-slate-50 border-slate-200';
+                const dividerClass = isIndef
+                  ? 'border-rose-200/80'
+                  : isAprov
+                  ? 'border-emerald-200/80'
+                  : 'border-slate-200';
+                const inputBorderClass = isIndef
+                  ? 'border-rose-300'
+                  : isAprov
+                  ? 'border-emerald-300'
+                  : 'border-slate-300';
+
+                return (
+                  <div className={`sm:col-span-4 border rounded-lg p-3.5 space-y-3 ${panelClass}`}>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <span className="text-xs font-bold text-slate-900 block">
+                          Complemento de &ldquo;{status}&rdquo;
+                        </span>
+                        <p className="text-[11px] text-slate-600 mt-0.5">
+                          Informe ou selecione o complemento exibido abaixo do status na tabela (ex: GERADO DI ou FINALIZADO).
+                        </p>
+                      </div>
+                      <div className="inline-flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setOutrosBilhetes('GERADO DI')}
+                          className={`px-2.5 py-1.5 text-[11px] font-bold rounded-md border transition-colors cursor-pointer ${
+                            outrosBilhetes.trim().toUpperCase() === 'GERADO DI'
+                              ? 'bg-rose-700 text-white border-rose-700 shadow-2xs'
+                              : 'bg-white text-rose-800 border-rose-300 hover:bg-rose-100'
+                          }`}
+                        >
+                          GERADO DI
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOutrosBilhetes('FINALIZADO')}
+                          className={`px-2.5 py-1.5 text-[11px] font-bold rounded-md border transition-colors cursor-pointer ${
+                            outrosBilhetes.trim().toUpperCase() === 'FINALIZADO'
+                              ? 'bg-slate-800 text-white border-slate-800 shadow-2xs'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                          }`}
+                        >
+                          FINALIZADO
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className={`grid grid-cols-1 md:grid-cols-2 gap-3 pt-2.5 border-t items-start ${dividerClass}`}>
+                      <div className={`bg-white/90 border rounded-lg px-3 py-2 space-y-1 ${dividerClass}`}>
+                        <span className="text-[11px] font-semibold text-slate-600 block">
+                          Histórico de Bilhete / Retorno do processo
+                        </span>
+                        {ultimoRegistroBilhete ? (
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-bold border ${
+                                ultimoEhRetorno
+                                  ? 'bg-blue-50 text-blue-900 border-blue-200'
+                                  : 'bg-sky-50 text-sky-900 border-sky-200'
+                              }`}
+                            >
+                              {tituloAtual}
+                            </span>
+                            {ultimoRegistroBilhete.data && (
+                              <span className="text-[11px] font-mono font-semibold text-slate-700">
+                                em {formatDateBR(ultimoRegistroBilhete.data)}
+                              </span>
+                            )}
+                            {ultimoRegistroBilhete.dias !== undefined && ultimoRegistroBilhete.dias !== '' && (
+                              <span className="text-[11px] font-mono text-slate-600">
+                                ({ultimoRegistroBilhete.dias}d inclusivo)
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="text-xs font-medium text-slate-500 pt-0.5">
+                            Nenhum bilhete ou retorno registrado neste processo.
+                          </p>
+                        )}
+                        <p className="text-[11px] text-slate-500">
+                          Total registrado: <strong className="text-slate-700">{totalBilhetes}</strong> bilhete(s) · <strong className="text-slate-700">{totalRetornos}</strong> retorno(s)
+                        </p>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          OUTROS BILHETES / Sub-status Bilhete
+                        </label>
+                        <input
+                          type="text"
+                          list="modal-outros-bilhetes-sugestoes"
+                          value={outrosBilhetes}
+                          onChange={(e) => setOutrosBilhetes(e.target.value.toUpperCase())}
+                          placeholder="Ex: GERADO DI, FINALIZADO..."
+                          className={`w-full px-3 py-2 text-xs bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 text-slate-900 font-semibold ${inputBorderClass}`}
+                        />
+                        <p className="text-[11px] text-slate-500 mt-1">
+                          Complemento exibido abaixo de {status} na tabela
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {localizacao.trim().toUpperCase() === 'INTERNET' && (
+                <div className="sm:col-span-4 bg-emerald-50/70 border border-emerald-200 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <label className="block text-xs font-bold text-emerald-950">
+                      Data de Entregue (Internet)
+                    </label>
+                    <p className="text-[11px] text-emerald-800/90 mt-0.5">
+                      Informe a data de entrega/disponibilização ao requerente via Internet.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input
+                      type="date"
+                      value={dataEntregue}
+                      onChange={(e) => setDataEntregue(e.target.value)}
+                      aria-label="Data de Entregue"
+                      className="px-3 py-1.5 text-xs bg-white border border-emerald-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 text-emerald-950 font-mono font-bold"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setDataEntregue(getTodayISO())}
+                      className="px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 bg-white hover:bg-emerald-100 border border-emerald-300 rounded-lg transition-colors cursor-pointer"
+                    >
+                      Hoje
+                    </button>
+                    {dataEntregue && (
+                      <button
+                        type="button"
+                        onClick={() => setDataEntregue('')}
+                        className="px-2 py-1.5 text-[11px] font-medium text-slate-500 hover:text-rose-700 cursor-pointer"
+                        title="Limpar data de entrega"
+                      >
+                        Limpar
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Informações da Regra Oficial de Prazo */}
@@ -1797,64 +2302,100 @@ export const RecordModal: React.FC<RecordModalProps> = ({
           {/* Seção 4: Controle e Relação de Bilhetes do Processo */}
           <div>
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-3 border-b border-slate-200 text-xs font-bold uppercase tracking-wider text-slate-700">
-              <div className="flex items-center gap-2">
-                <Layers className="w-4 h-4 text-blue-600" />
-                <span>4. Controle e Relação de Bilhetes do Processo <span className="text-slate-400 font-normal lowercase">(opcional)</span></span>
+              <div>
+                <div className="flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-blue-600" />
+                  <span>4. Controle e Relação de Bilhetes do Processo <span className="text-slate-400 font-normal lowercase">(opcional)</span></span>
+                </div>
+                <p className="text-[11px] font-normal normal-case tracking-normal text-slate-500 mt-0.5">
+                  Histórico sequencial dos bilhetes e despachos emitidos pela Seção de Serviços Técnicos.
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => setIsAddingBilheteModal((prev) => !prev)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold normal-case tracking-normal text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors cursor-pointer"
+                onClick={() => {
+                  if (isAddingBilheteModal) {
+                    setIsAddingBilheteModal(false);
+                    setEditingBilheteTarget(null);
+                    setBilheteFormError(null);
+                  } else {
+                    setEditingBilheteTarget(null);
+                    setNovoBilheteNumero(getNextNumeroForTipo(novoDetalheTipo, listaBilhetes));
+                    setNovoBilheteData(new Date().toLocaleDateString('pt-BR'));
+                    setNovoBilheteAutor(fiscalResponsavel.trim() || 'Fiscal SST 10º GBM');
+                    setNovoBilheteDespacho('');
+                    setBilheteFormError(null);
+                    setIsAddingBilheteModal(true);
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold normal-case tracking-normal text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>{isAddingBilheteModal ? 'Fechar Formulário' : 'Adicionar Bilhete'}</span>
+                <span>{isAddingBilheteModal ? 'Fechar Formulário' : '+ Adicionar Novo Bilhete'}</span>
               </button>
             </div>
 
             {isAddingBilheteModal && (
               <div className="mb-3 p-3.5 bg-blue-50/50 rounded-lg border border-blue-200 space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200/60 pb-1.5">
+                  <span className="text-xs font-bold text-blue-900 flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5 text-blue-700" />
+                    <span>
+                      {editingBilheteTarget
+                        ? `Editar Bilhete / Despacho (${editingBilheteTarget.bilhete.rotulo || `#${editingBilheteTarget.index + 1}`})`
+                        : 'Cadastrar Novo Bilhete / Despacho no Processo'}
+                    </span>
+                  </span>
+                  <span className="text-[10px] text-blue-700 font-medium">
+                    {novoDetalheTipo === 'BILHETE'
+                      ? `15º dia (limite): ${adicionarDiasAData(novoBilheteData, 14).dataBR} · Alerta >15d no 16º dia: ${adicionarDiasAData(novoBilheteData, 15).dataBR} · ${calcularDiasDecorridosBilhete(novoBilheteData, dataPronto.trim())}d inclusivo(s)`
+                      : `Retoma o relógio principal em ${formatDateBR(novoBilheteData)} · ${calcularDiasDecorridosBilhete(novoBilheteData, dataPronto.trim())}d inclusivo(s)`}
+                  </span>
+                </div>
+
+                {bilheteFormError && (
+                  <div className="px-2.5 py-1.5 rounded bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-semibold">
+                    {bilheteFormError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
                   <div>
-                    <label className="text-[11px] font-semibold text-slate-700 block mb-1">Tipo de Detalhe</label>
-                    <select
-                      value={novoDetalheTipo}
-                      onChange={(e) => setNovoDetalheTipo(e.target.value as 'BILHETE' | 'RETORNO')}
-                      className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-600"
-                    >
-                      <option value="BILHETE">Bilhete</option>
-                      <option value="RETORNO">Retorno</option>
-                    </select>
+                    <label className="text-[11px] font-semibold text-slate-700 block mb-1">Tipo de Detalhe e Nº</label>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={novoDetalheTipo}
+                        onChange={(e) => {
+                          const nextTipo = e.target.value as 'BILHETE' | 'RETORNO';
+                          setNovoDetalheTipo(nextTipo);
+                          setNovoBilheteNumero(getNextNumeroForTipo(nextTipo, listaBilhetes));
+                        }}
+                        className="min-w-0 flex-1 px-2 py-1.5 bg-white border border-slate-300 rounded text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                      >
+                        <option value="BILHETE">Bilhete</option>
+                        <option value="RETORNO">Retorno</option>
+                      </select>
+                      <input
+                        type="text"
+                        maxLength={10}
+                        value={novoBilheteNumero}
+                        onChange={(e) => setNovoBilheteNumero(e.target.value.toUpperCase())}
+                        placeholder={getNextNumeroForTipo(novoDetalheTipo, listaBilhetes)}
+                        aria-label="Número do Bilhete ou Retorno"
+                        title="Número do Bilhete ou Retorno (ex: 1, 2, 2B)"
+                        className="w-14 px-1.5 py-1.5 bg-white border border-slate-300 rounded text-center font-mono font-bold text-slate-900 placeholder:font-normal placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-600 shrink-0"
+                      />
+                    </div>
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-semibold text-slate-700 block mb-1">Data do Bilhete</label>
-                    <input
-                      type="date"
-                      value={novoBilheteData}
-                      onChange={(e) => setNovoBilheteData(e.target.value)}
-                      className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-slate-800 font-mono focus:outline-none focus:ring-1 focus:ring-blue-600"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-[11px] font-semibold text-slate-700 block mb-1">Dias Decorridos</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={novoBilheteDias}
-                      onChange={(e) => setNovoBilheteDias(e.target.value)}
-                      className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-slate-800 font-mono focus:outline-none focus:ring-1 focus:ring-blue-600"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-[11px] font-semibold text-slate-700 block mb-1">Parecer / Situação</label>
+                    <label className="text-[11px] font-semibold text-slate-700 block mb-1">Data do Bilhete (DD/MM/AAAA)</label>
                     <input
                       type="text"
-                      value={novoBilheteStatus}
-                      onChange={(e) => setNovoBilheteStatus(e.target.value)}
-                      placeholder="Ex: GERADO DI, FINALIZADO"
-                      className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                      value={novoBilheteData}
+                      onChange={(e) => setNovoBilheteData(e.target.value)}
+                      placeholder="Ex: 05/01/2026 ou 05/01"
+                      className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-slate-800 font-mono focus:outline-none focus:ring-1 focus:ring-blue-600"
                     />
                   </div>
 
@@ -1862,106 +2403,212 @@ export const RecordModal: React.FC<RecordModalProps> = ({
                     <label className="text-[11px] font-semibold text-slate-700 block mb-1">Autor do Registro</label>
                     <input
                       type="text"
+                      list={`bilhete-autores-modal-${editingRecord?.id || 'novo'}`}
                       value={novoBilheteAutor}
                       onChange={(e) => setNovoBilheteAutor(e.target.value)}
                       placeholder="Ex: Fiscal SST 10º GBM"
                       className="w-full px-2 py-1.5 bg-white border border-slate-300 rounded text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-600"
                     />
+                    <datalist id={`bilhete-autores-modal-${editingRecord?.id || 'novo'}`}>
+                      {fiscalResponsavel.trim() && (
+                        <option value={fiscalResponsavel.trim()} />
+                      )}
+                      <option value="Fiscal SST 10º GBM" />
+                      <option value="Protocolo SST 10º GBM" />
+                      <option value="Diretor de Divisão" />
+                    </datalist>
                   </div>
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-semibold text-slate-700 block mb-1">Conteúdo do Despacho / Observações</label>
-                  <input
-                    type="text"
+                  <label className="text-[11px] font-semibold text-slate-700 block mb-1">Conteúdo do Despacho / Observações Técnicas</label>
+                  <textarea
+                    rows={2}
                     value={novoBilheteDespacho}
                     onChange={(e) => setNovoBilheteDespacho(e.target.value)}
-                    placeholder="Descreva determinações ou encaminhamentos deste bilhete..."
+                    placeholder="Descreva as determinações, cumprimento de exigências ou encaminhamentos deste bilhete..."
                     className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-600"
                   />
                 </div>
 
-                <div className="flex justify-end gap-2">
+                <div className="flex justify-end gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setIsAddingBilheteModal(false)}
-                    className="px-3 py-1 text-xs font-semibold text-slate-600 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
+                    onClick={() => {
+                      setIsAddingBilheteModal(false);
+                      setEditingBilheteTarget(null);
+                      setBilheteFormError(null);
+                    }}
+                    className="px-3 py-1 text-xs font-semibold text-slate-600 hover:text-slate-800 bg-white border border-slate-300 rounded cursor-pointer"
                   >
                     Cancelar
                   </button>
                   <button
                     type="button"
-                    onClick={handleAddBilheteInModal}
-                    className="px-3 py-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded inline-flex items-center gap-1 cursor-pointer"
+                    onClick={handleSaveBilheteInModal}
+                    className="px-3.5 py-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded transition-colors cursor-pointer flex items-center gap-1.5"
                   >
                     <Check className="w-3.5 h-3.5" />
-                    <span>Incluir Bilhete</span>
+                    <span>{editingBilheteTarget ? 'Salvar Alterações' : 'Salvar Bilhete no Processo'}</span>
                   </button>
                 </div>
               </div>
             )}
 
-            {listaBilhetes.length > 0 ? (
-              <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200">
-                    <tr>
-                      <th className="py-1.5 px-2.5 w-10 text-center">#</th>
-                      <th className="py-1.5 px-2.5">Identificação</th>
-                      <th className="py-1.5 px-2.5">Data</th>
-                      <th className="py-1.5 px-2.5 text-center">Dias</th>
-                      <th className="py-1.5 px-2.5">Parecer / Situação</th>
-                      <th className="py-1.5 px-2.5">Despacho</th>
-                      <th className="py-1.5 px-2.5 w-12 text-center">Excluir</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 bg-white">
-                    {listaBilhetes.map((bilhete, bIdx) => (
-                      <tr key={bilhete.id || bIdx} className="hover:bg-slate-50/70">
-                        <td className="py-1.5 px-2.5 text-center font-mono font-bold text-slate-500">
-                          {bIdx + 1}
-                        </td>
-                        <td className="py-1.5 px-2.5 font-semibold text-slate-900 whitespace-nowrap">
-                          {bilhete.rotulo || (bIdx === 0 ? '1º Bilhete' : 'Último Bilhete')}
-                        </td>
-                        <td className="py-1.5 px-2.5 font-mono text-slate-800 whitespace-nowrap">
-                          {bilhete.data ? formatDateBR(bilhete.data) : '-'}
-                        </td>
-                        <td className="py-1.5 px-2.5 text-center font-mono text-slate-700">
-                          {bilhete.dias ?? 0}d
-                        </td>
-                        <td className="py-1.5 px-2.5">
-                          <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-800 whitespace-nowrap">
-                            {bilhete.statusOuParecer || 'Registrado'}
-                          </span>
-                        </td>
-                        <td className="py-1.5 px-2.5 text-[11px] text-slate-600">
-                          <div>{bilhete.despacho || '-'}</div>
-                          {bilhete.autor && (
-                            <div className="text-[10px] text-slate-400">Autor: {bilhete.autor}</div>
-                          )}
-                        </td>
-                        <td className="py-1.5 px-2.5 text-center">
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveBilheteInModal(bIdx)}
-                            title="Excluir bilhete"
-                            aria-label={`Excluir ${bilhete.rotulo || `bilhete ${bIdx + 1}`}`}
-                            className="p-1 rounded text-slate-400 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
+            {(() => {
+              const prazoTabelaModal = calcularPrazoProcesso({
+                dataEntrada: dataExpedicao,
+                tipoProcesso,
+                status,
+                detalhesSST: buildDetalhesSSTWithBilhetes(
+                  { ...(editingRecord?.detalhesSST || {}), dataPronto: dataPronto.trim() },
+                  listaBilhetesExibicao,
+                  outrosBilhetes.trim()
+                ),
+              });
+              return (
+                <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
+                      <tr>
+                        <th className="py-2 px-3 w-12 text-center">#</th>
+                        <th className="py-2 px-3 w-48">Identificação do Bilhete</th>
+                        <th className="py-2 px-3 w-36">Data do Bilhete</th>
+                        <th className="py-2 px-3 w-28 text-center">Dias Decorridos</th>
+                        <th className="py-2 px-3">Despacho / Detalhes</th>
+                        <th className="py-2 px-3 w-20 text-center">Ações</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5">
-                Nenhum bilhete registrado neste processo. Clique em <strong>Adicionar Bilhete</strong> para lançar.
-              </p>
-            )}
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {listaBilhetesExibicao.map((bilhete, bIdx) => (
+                        <tr key={bilhete.id || bIdx} className="hover:bg-slate-50/80 transition-colors">
+                          <td className="py-2 px-3 text-center font-mono font-bold text-slate-500">
+                            {bIdx + 1}
+                          </td>
+                          <td className="py-2 px-3">
+                            {(() => {
+                              const rotuloRaw = (bilhete.rotulo || (bIdx === 0 ? 'BILHETE 1' : 'Último Bilhete')).trim();
+                              const statusRaw = (bilhete.statusOuParecer || '').trim();
+                              const isGenericRotulo =
+                                /^1º Bilhete/i.test(rotuloRaw) || /^Último Bilhete/i.test(rotuloRaw);
+                              const badgeText =
+                                statusRaw && (isGenericRotulo || statusRaw.toUpperCase() === rotuloRaw.toUpperCase())
+                                  ? statusRaw
+                                  : rotuloRaw.toUpperCase();
+                              const badgeUpper = badgeText.toUpperCase();
+                              const badgeClasses =
+                                badgeUpper === 'BILHETE 1'
+                                  ? 'text-blue-900 bg-blue-50 border-blue-200 font-bold'
+                                  : badgeUpper.startsWith('BILHETE')
+                                  ? 'text-purple-900 bg-purple-50 border-purple-200 font-bold'
+                                  : badgeUpper === 'GERADO DI'
+                                  ? 'text-red-900 bg-red-50 border-red-200 font-bold'
+                                  : badgeUpper === 'FINALIZADO'
+                                  ? 'text-slate-800 bg-slate-100 border-slate-300 font-bold'
+                                  : badgeUpper.includes('RETORNO')
+                                  ? 'text-amber-900 bg-amber-50 border-amber-200 font-bold'
+                                  : 'text-slate-800 bg-slate-50 border-slate-200';
+                              const showSubStatus =
+                                statusRaw &&
+                                !isGenericRotulo &&
+                                statusRaw.toUpperCase() !== rotuloRaw.toUpperCase() &&
+                                statusRaw.toUpperCase() !== badgeUpper;
+                              return (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`px-2.5 py-0.5 rounded border inline-block text-xs font-semibold ${badgeClasses}`}
+                                    title={rotuloRaw}
+                                  >
+                                    {badgeText}
+                                  </span>
+                                  {showSubStatus && (
+                                    <span className="text-[11px] text-slate-500 font-medium">{statusRaw}</span>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </td>
+                          <td className="py-2 px-3 font-mono font-bold text-slate-800 whitespace-nowrap">
+                            <div>{bilhete.data ? formatDateBR(bilhete.data) : '-'}</div>
+                            {bilhete.dataBilheteOrigem && (
+                              <div className="text-[10px] font-sans font-medium text-amber-700 mt-0.5">
+                                Bilhete orig.: {formatDateBR(bilhete.dataBilheteOrigem)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-center">
+                            <span className="font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+                              {bilhete.dias ?? 0}d
+                            </span>
+                            {bIdx === listaBilhetesExibicao.length - 1 && prazoTabelaModal.prazoBilheteAtivo && (
+                              <div
+                                className={`text-[10px] font-sans font-semibold mt-0.5 whitespace-nowrap ${
+                                  prazoTabelaModal.isVencido
+                                    ? 'text-red-700'
+                                    : prazoTabelaModal.diasRestantes !== null && prazoTabelaModal.diasRestantes <= 5
+                                    ? 'text-orange-700'
+                                    : 'text-purple-700'
+                                }`}
+                                title={`Sub-relógio 15d inclusivos: até ${prazoTabelaModal.dataLimiteBR}`}
+                              >
+                                {prazoTabelaModal.bilheteAtivoDiasDecorridos ?? 1}/15d · Limite {prazoTabelaModal.dataLimiteBR}
+                              </div>
+                            )}
+                            {bIdx === listaBilhetesExibicao.length - 1 && prazoTabelaModal.indeferidoPorDecursoBilhete && (
+                              <div
+                                className="text-[10px] font-sans font-bold mt-0.5 whitespace-nowrap text-amber-800"
+                                title={`Alerta: excedeu 15 dias em ${prazoTabelaModal.dataIndeferimentoBR} (passível de indeferimento manual)`}
+                              >
+                                Alerta &gt;15d · {prazoTabelaModal.dataIndeferimentoBR}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-slate-600 text-[11px]">
+                            <div>
+                              {bilhete.despacho || (bIdx === 0 ? `Bilhete inicial lançado com ${bilhete.dias || 0} dias.` : `Despacho com ${bilhete.dias || 0} dias.`)}
+                            </div>
+                            {bilhete.autor && (
+                              <div className="text-[10px] text-slate-400 mt-0.5">
+                                Autor: <span className="font-semibold text-slate-600">{bilhete.autor}</span>
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-center">
+                            <div className="inline-flex items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditBilheteModal(bilhete, bIdx)}
+                                title="Editar bilhete do processo"
+                                aria-label={`Editar ${bilhete.rotulo || `bilhete ${bIdx + 1}`}`}
+                                className="p-1.5 rounded text-slate-400 hover:text-blue-700 hover:bg-blue-50 transition-colors cursor-pointer inline-flex items-center justify-center"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveBilheteInModal(bIdx)}
+                                title="Excluir bilhete do processo"
+                                aria-label={`Excluir ${bilhete.rotulo || `bilhete ${bIdx + 1}`}`}
+                                className="p-1.5 rounded text-slate-400 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer inline-flex items-center justify-center"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                      {listaBilhetesExibicao.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="py-4 text-center text-slate-400 italic">
+                            Nenhum bilhete registrado neste processo. Clique em <strong>+ Adicionar Novo Bilhete</strong> para lançar.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
           </div>
 
           {/* Seção 5: Endereço & Localização (Opcional) */}

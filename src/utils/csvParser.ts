@@ -1,5 +1,5 @@
 import { BuildingNotification, DocumentType, StatusType, SSTProcessDetails, BilheteItem } from '../types';
-import { formatDateBR, formatProcesso, formatCpfCnpj, adicionarDiasAData, getDiasPrazoPorTipo, calcularPrazoProcesso } from './helpers';
+import { formatDateBR, formatProcesso, formatCpfCnpj, adicionarDiasAData, getDiasPrazoPorTipo, calcularPrazoProcesso, isEmAnaliseStatus } from './helpers';
 import { cleanProcessLinkValue, computeLinkBackfillUpdates } from './processLinks';
 
 /**
@@ -459,8 +459,10 @@ export function convertRowsToNotifications(
     const rawEntrada = rawEntradaSST || rawEntradaOBM;
     const dataEntradaFormatada = rawEntrada ? formatDateBR(rawEntrada) : '';
 
-    // Status
-    const statusFinal: StatusType = (rawSituacao || 'EM ANÁLISE') as StatusType;
+    // Status (AGUARDANDO e RETORNANDO são sub-status de EM ANÁLISE)
+    const statusFinal: StatusType = (
+      !rawSituacao || isEmAnaliseStatus(rawSituacao) ? 'EM ANÁLISE' : rawSituacao
+    ) as StatusType;
 
     // Document Type baseado no tipo informado
     let docTypeFinal: DocumentType = 'Notificação';

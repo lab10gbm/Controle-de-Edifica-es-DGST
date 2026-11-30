@@ -17,15 +17,15 @@ export const STATUS_LIST = [
 
 export const DETALHE_STATUS_LIST = [
   'BILHETE 1',
-  'RETORNO 1B',
+  'RETORNO 1',
   'BILHETE 2',
-  'RETORNO 2B',
+  'RETORNO 2',
   'BILHETE 3',
-  'RETORNO 3B',
+  'RETORNO 3',
   'BILHETE 4',
-  'RETORNO 4B',
+  'RETORNO 4',
   'BILHETE 5',
-  'RETORNO 5B',
+  'RETORNO 5',
 ];
 
 export const LOCALIZACAO_LIST = [

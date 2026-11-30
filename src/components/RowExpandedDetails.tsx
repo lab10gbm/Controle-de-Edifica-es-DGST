@@ -16,7 +16,10 @@ import {
   calcularDiasDecorridosBilhete,
   deriveListaBilhetes,
   buildDetalhesSSTWithBilhetes,
-  LIMITE_MAX_BILHETES_PROCESSO
+  LIMITE_MAX_BILHETES_PROCESSO,
+  isEmAnaliseStatus,
+  inferSubStatusFromBilhetes,
+  resolveProcessStatusDisplay
 } from '../utils/helpers';
 import { cleanProcessLinkValue, ProcessLinkInfo } from '../utils/processLinks';
 import { 
@@ -105,6 +108,7 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
 
   const sst = notification.detalhesSST || {};
   const prazoInfo = calcularPrazoProcesso(notification);
+  const statusDisplay = resolveProcessStatusDisplay(notification);
 
   const listaBilhetes: BilheteItem[] = deriveListaBilhetes(notification.id, sst).map((b) =>
     b.autoContagemDias
@@ -174,8 +178,17 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
           ? (nextLista[nextLista.length - 1]?.statusOuParecer || '')
           : sst.outrosBilhetes;
       const updatedSST = buildDetalhesSSTWithBilhetes(sst, nextLista, nextOutros);
+      const isEmAnalise = isEmAnaliseStatus(notification.status);
+      if (isEmAnalise) {
+        const inferredSub =
+          nextLista.length > 0
+            ? inferSubStatusFromBilhetes(updatedSST, notification.id)
+            : '';
+        updatedSST.situacao = inferredSub || 'EM ANÁLISE';
+      }
       const nextPrazo = calcularPrazoProcesso({
         ...notification,
+        ...(isEmAnalise ? { status: 'EM ANÁLISE' as const } : {}),
         detalhesSST: updatedSST,
       });
       const nextDeadline =
@@ -184,6 +197,7 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
           : notification.dataValidade;
       await onUpdateNotification({
         ...notification,
+        ...(isEmAnalise ? { status: 'EM ANÁLISE' } : {}),
         dataValidade: nextDeadline,
         dataTramite: nextDeadline,
         detalhesSST: updatedSST,
@@ -289,8 +303,15 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
         (sst.outrosBilhetes || '').trim() === (oldItem.statusOuParecer || '').trim();
       const nextOutros = shouldUpdateOutros ? parecerFinal : sst.outrosBilhetes;
       const updatedSST = buildDetalhesSSTWithBilhetes(sst, novaLista, nextOutros);
+      const isEmAnalise = isEmAnaliseStatus(notification.status);
+      if (isEmAnalise) {
+        updatedSST.situacao =
+          inferSubStatusFromBilhetes(updatedSST, notification.id) ||
+          (novoDetalheTipo === 'RETORNO' ? 'RETORNANDO' : 'AGUARDANDO');
+      }
       const nextPrazo = calcularPrazoProcesso({
         ...notification,
+        ...(isEmAnalise ? { status: 'EM ANÁLISE' as const } : {}),
         detalhesSST: updatedSST,
       });
       const nextDeadline =
@@ -310,6 +331,7 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
       if (onUpdateNotification) {
         onUpdateNotification({
           ...notification,
+          ...(isEmAnalise ? { status: 'EM ANÁLISE' } : {}),
           dataValidade: nextDeadline,
           dataTramite: nextDeadline,
           detalhesSST: updatedSST,
@@ -345,8 +367,13 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
       novaLista,
       parecerFinal || sst.outrosBilhetes
     );
+    const isEmAnalise = isEmAnaliseStatus(notification.status);
+    if (isEmAnalise) {
+      updatedSST.situacao = novoDetalheTipo === 'RETORNO' ? 'RETORNANDO' : 'AGUARDANDO';
+    }
     const nextPrazo = calcularPrazoProcesso({
       ...notification,
+      ...(isEmAnalise ? { status: 'EM ANÁLISE' as const } : {}),
       detalhesSST: updatedSST,
     });
     const nextDeadline =
@@ -366,6 +393,7 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
     if (onUpdateNotification) {
       onUpdateNotification({
         ...notification,
+        ...(isEmAnalise ? { status: 'EM ANÁLISE' } : {}),
         dataValidade: nextDeadline,
         dataTramite: nextDeadline,
         detalhesSST: updatedSST,
@@ -594,7 +622,11 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
                 step.processo !== undefined ? step.processo : step.numero,
                 { ano: step.anoExercicio, dataRef: step.dataEntrada || step.dataExpedicao }
               );
-              const stepStatus = cleanProcessLinkValue(step.detalhesSST?.situacao || step.status) || 'EM ANÁLISE';
+              const stepDisplay = resolveProcessStatusDisplay(step);
+              const stepStatus =
+                stepDisplay.isEmAnalise && stepDisplay.subStatusAnalise
+                  ? `EM ANÁLISE (${stepDisplay.subStatusAnalise})`
+                  : cleanProcessLinkValue(stepDisplay.mainStatus) || 'EM ANÁLISE';
               const stepDoc = cleanProcessLinkValue(step.detalhesSST?.docGerado);
               const stepLoc = cleanProcessLinkValue(step.detalhesSST?.localizacao);
 
@@ -1089,8 +1121,10 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
                   </div>
                   <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-200/60 flex justify-between">
                     <span>Situação Técnica:</span>
-                    <strong className={`font-semibold ${String(sst.situacao || notification.status).includes('INDEFERID') ? 'text-rose-700' : 'text-emerald-700'}`}>
-                      {sst.situacao || notification.status}
+                    <strong className={`font-semibold ${statusDisplay.mainStatus.includes('INDEFERID') ? 'text-rose-700' : statusDisplay.isEmAnalise ? 'text-blue-800' : 'text-emerald-700'}`}>
+                      {statusDisplay.isEmAnalise && statusDisplay.subStatusAnalise
+                        ? `EM ANÁLISE · ${statusDisplay.subStatusAnalise}`
+                        : statusDisplay.mainStatus}
                     </strong>
                   </div>
                 </div>

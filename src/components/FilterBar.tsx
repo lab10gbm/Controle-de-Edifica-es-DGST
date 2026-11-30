@@ -290,11 +290,19 @@ export const FilterBar: React.FC<FilterBarProps> = ({
               className="w-full px-2.5 py-1.5 text-xs bg-slate-50/50 border border-slate-300 rounded-md focus:bg-white focus:outline-none focus:ring-1 focus:ring-red-600 focus:border-red-600 text-slate-800 font-medium"
             >
               <option value="">Todos os Status</option>
-              {STATUS_LIST.map((st) => (
-                <option key={st} value={st}>
-                  {st}
-                </option>
-              ))}
+              {STATUS_LIST.map((st) =>
+                st === 'EM ANÁLISE' ? (
+                  <React.Fragment key={st}>
+                    <option value="EM ANÁLISE">EM ANÁLISE (Todos)</option>
+                    <option value="AGUARDANDO">↳ Em Análise · AGUARDANDO</option>
+                    <option value="RETORNANDO">↳ Em Análise · RETORNANDO</option>
+                  </React.Fragment>
+                ) : (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                )
+              )}
             </select>
           </div>
 

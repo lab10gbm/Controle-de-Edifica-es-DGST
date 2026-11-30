@@ -1402,6 +1402,10 @@ export function exportToCSV(items: BuildingNotification[], filename = 'processos
 
   const rows = items.map((item) => {
     const prazo = calcularPrazoProcesso(item);
+    const stDisplay = resolveProcessStatusDisplay(item);
+    const statusCsv = stDisplay.subStatusAnalise
+      ? `${stDisplay.mainStatus} (${stDisplay.subStatusAnalise})`
+      : stDisplay.mainStatus;
     return [
       `"${formatProcesso(item.processo !== undefined ? item.processo : item.numero, { codigo: item.detalhesSST?.codigo, ano: item.anoExercicio })}"`,
       `"${(item.requerente || item.edificacao).replace(/"/g, '""')}"`,
@@ -1409,7 +1413,7 @@ export function exportToCSV(items: BuildingNotification[], filename = 'processos
       `"${(item.tipoProcesso || item.tipoDocumento || 'Processo').replace(/"/g, '""')}"`,
       `"${(item.origem || item.obm).replace(/"/g, '""')}"`,
       `"${prazo.dataEntradaBR}"`,
-      `"${item.status}"`,
+      `"${statusCsv}"`,
       `"${prazo.diasPrazo} dias"`,
       `"${prazo.dataLimiteBR}"`,
       `"${prazo.dataProntoBR || ''}"`,
@@ -1603,4 +1607,141 @@ export function buildDetalhesSSTWithBilhetes(
       : {}),
   };
 }
+
+export type SubStatusAnalise = 'AGUARDANDO' | 'RETORNANDO' | '';
+
+export interface ProcessStatusDisplay {
+  mainStatus: string;
+  subStatusAnalise: SubStatusAnalise;
+  bilheteSubStatus: string;
+  isEmAnalise: boolean;
+}
+
+export function isEmAnaliseStatus(status?: string | null): boolean {
+  const upper = String(status || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .trim();
+  if (!upper) return true;
+  return (
+    upper.includes('ANALISE') ||
+    upper.includes('AGUARD') ||
+    upper.includes('RETORN')
+  );
+}
+
+export function inferSubStatusFromBilhetes(
+  detalhesSST?: SSTProcessDetails,
+  recordId = 'status'
+): SubStatusAnalise {
+  const sst = detalhesSST || {};
+  const lista = deriveListaBilhetes(recordId, sst);
+  const outrosUpper = String(sst.outrosBilhetes || '').toUpperCase().trim();
+
+  if (lista.length > 0) {
+    const last = lista[lista.length - 1];
+    const lastSt = String(last.statusOuParecer || '').toUpperCase().trim();
+    const lastRot = String(last.rotulo || '').toUpperCase().trim();
+    const effective =
+      lista.length === 1 && !last.tipoDetalhe && (outrosUpper === 'FINALIZADO' || outrosUpper === 'GERADO DI')
+        ? outrosUpper
+        : lastSt;
+
+    if (
+      effective === 'FINALIZADO' ||
+      effective === 'GERADO DI' ||
+      effective.includes('DEFERID') ||
+      effective.includes('INDEFERID') ||
+      effective.includes('ENTREGU')
+    ) {
+      return '';
+    }
+    if (
+      last.tipoDetalhe === 'RETORNO' ||
+      last.tipo === 'ultimo' ||
+      effective.includes('RETORNO') ||
+      lastRot.startsWith('RETORNO')
+    ) {
+      return 'RETORNANDO';
+    }
+    if (
+      last.tipoDetalhe === 'BILHETE' ||
+      effective.includes('BILHETE') ||
+      lastRot.includes('BILHETE')
+    ) {
+      return 'AGUARDANDO';
+    }
+  }
+
+  if (outrosUpper && outrosUpper !== '-' && outrosUpper !== '- - - -') {
+    if (outrosUpper.includes('RETORNO')) return 'RETORNANDO';
+    if (outrosUpper.includes('BILHETE')) return 'AGUARDANDO';
+  }
+
+  return '';
+}
+
+export function resolveProcessStatusDisplay(item: {
+  id?: string;
+  status?: string | null;
+  detalhesSST?: SSTProcessDetails;
+}): ProcessStatusDisplay {
+  const sst = item.detalhesSST || {};
+  const rawStatus = String(item.status || '').trim();
+  const rawSituacao = String(sst.situacao || '').trim();
+  const statusUpper = rawStatus
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  const situacaoUpper = rawSituacao
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+
+  const outrosRaw = String(sst.outrosBilhetes || '').trim();
+  let bilheteSubStatus =
+    outrosRaw && outrosRaw !== '-' && outrosRaw !== '- - - -' ? outrosRaw : '';
+
+  if (!bilheteSubStatus) {
+    const lista = deriveListaBilhetes(item.id || 'status', sst);
+    if (lista.length > 0) {
+      const last = lista[lista.length - 1];
+      const candidate = String(last.statusOuParecer || last.rotulo || '').trim();
+      if (candidate && candidate !== '-' && candidate !== '- - - -') {
+        bilheteSubStatus = candidate.toUpperCase();
+      }
+    }
+  }
+
+  if (isEmAnaliseStatus(rawStatus || rawSituacao)) {
+    let subStatusAnalise: SubStatusAnalise = '';
+    if (situacaoUpper.includes('AGUARD')) {
+      subStatusAnalise = 'AGUARDANDO';
+    } else if (situacaoUpper.includes('RETORN')) {
+      subStatusAnalise = 'RETORNANDO';
+    } else if (statusUpper.includes('AGUARD')) {
+      subStatusAnalise = 'AGUARDANDO';
+    } else if (statusUpper.includes('RETORN')) {
+      subStatusAnalise = 'RETORNANDO';
+    } else {
+      subStatusAnalise = inferSubStatusFromBilhetes(sst, item.id || 'status');
+    }
+
+    return {
+      mainStatus: 'EM ANÁLISE',
+      subStatusAnalise,
+      bilheteSubStatus,
+      isEmAnalise: true,
+    };
+  }
+
+  return {
+    mainStatus: rawStatus || rawSituacao || 'EM ANÁLISE',
+    subStatusAnalise: '',
+    bilheteSubStatus,
+    isEmAnalise: false,
+  };
+}
+
 

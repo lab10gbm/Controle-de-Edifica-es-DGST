@@ -9,7 +9,7 @@ import { RecordModal } from './components/RecordModal';
 import { AuthGate } from './components/AuthGate';
 import { ToastContainer, ToastMessage } from './components/Toast';
 import { LOCALIZACAO_LIST } from './data/initialData';
-import { exportToCSV, calcularPrazoProcesso, formatCpfCnpj, extractProcessoNumero, parseProcessoE27, formatProcesso, formatProcessoNumeroAno, adicionarDiasAData } from './utils/helpers';
+import { exportToCSV, calcularPrazoProcesso, resolveProcessStatusDisplay, formatCpfCnpj, extractProcessoNumero, parseProcessoE27, formatProcesso, formatProcessoNumeroAno, adicionarDiasAData } from './utils/helpers';
 import {
   cleanProcessLinkValue,
   computeLinkBackfillUpdates,
@@ -643,8 +643,23 @@ export default function App() {
           return false;
         }
 
-        if (filters.status && item.status !== filters.status) {
-          return false;
+        if (filters.status) {
+          const stDisplay = resolveProcessStatusDisplay(item);
+          if (filters.status === 'AGUARDANDO') {
+            if (!stDisplay.isEmAnalise || stDisplay.subStatusAnalise !== 'AGUARDANDO') {
+              return false;
+            }
+          } else if (filters.status === 'RETORNANDO') {
+            if (!stDisplay.isEmAnalise || stDisplay.subStatusAnalise !== 'RETORNANDO') {
+              return false;
+            }
+          } else if (filters.status === 'EM ANÁLISE') {
+            if (!stDisplay.isEmAnalise) {
+              return false;
+            }
+          } else if (stDisplay.mainStatus !== filters.status && item.status !== filters.status) {
+            return false;
+          }
         }
 
         if (filters.localizacao) {

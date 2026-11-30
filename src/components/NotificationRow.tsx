@@ -1,6 +1,6 @@
 import React from 'react';
 import { BuildingNotification } from '../types';
-import { formatDateBR, formatProcesso, formatProcessoNumeroAno, calcularPrazoProcesso } from '../utils/helpers';
+import { formatDateBR, formatProcesso, formatProcessoNumeroAno, calcularPrazoProcesso, resolveProcessStatusDisplay } from '../utils/helpers';
 import { cleanProcessLinkValue, ProcessLinkInfo } from '../utils/processLinks';
 import { RowExpandedDetails } from './RowExpandedDetails';
 import { ChevronDown, ChevronUp, AlertCircle, CheckCircle2, FileText, Clock, Link2, ArrowRight, CornerDownRight, Trash2 } from 'lucide-react';
@@ -161,8 +161,10 @@ export const NotificationRow: React.FC<NotificationRowProps> = React.memo(({
     return 'text-slate-700 font-medium';
   };
 
+  const statusDisplay = resolveProcessStatusDisplay(notification);
+
   const renderStatus = () => {
-    const st = String(notification.status || '').toUpperCase();
+    const st = String(statusDisplay.mainStatus || '').toUpperCase();
     if (st.includes('INDEFERID')) {
       return (
         <span className="inline-flex items-center gap-1 text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded text-xs font-bold">
@@ -179,17 +181,10 @@ export const NotificationRow: React.FC<NotificationRowProps> = React.memo(({
         </span>
       );
     }
-    if (st.includes('AGUARD')) {
+    if (statusDisplay.isEmAnalise) {
       return (
-        <span className="inline-flex items-center gap-1 text-sky-800 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded text-xs font-semibold">
-          <span>{notification.status}</span>
-        </span>
-      );
-    }
-    if (st.includes('RETORN')) {
-      return (
-        <span className="inline-flex items-center gap-1 text-blue-800 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded text-xs font-semibold">
-          <span>{notification.status}</span>
+        <span className="inline-flex items-center gap-1 text-slate-800 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded text-xs font-semibold">
+          <span>EM ANÁLISE</span>
         </span>
       );
     }
@@ -436,31 +431,51 @@ export const NotificationRow: React.FC<NotificationRowProps> = React.memo(({
           <div className="flex flex-col items-start">
             {renderStatus()}
 
-            {/* Linha abaixo da Situação com as informações de OUTROS BILHETES e alerta de prazo */}
+            {/* Sub-status de Análise (AGUARDANDO / RETORNANDO), sub-status de bilhete (Bilhete 1, Retorno 1...) e alerta de prazo */}
             {(() => {
-              const outros = (notification.detalhesSST?.outrosBilhetes || '').trim();
+              const subAnalise = statusDisplay.subStatusAnalise;
+              const outros = statusDisplay.bilheteSubStatus;
               const hasOutros = Boolean(outros && outros !== '-' && outros !== '- - - -');
               const showAlertaBilhete = prazoInfo.indeferidoPorDecursoBilhete && !prazoInfo.isConcluido;
 
-              if (!showAlertaBilhete && !hasOutros) return null;
+              if (!subAnalise && !hasOutros && !showAlertaBilhete) return null;
 
               return (
                 <>
-                  {hasOutros && (
-                    <div
-                      className={`text-[10.5px] font-sans mt-0.5 tracking-tight ${getOutrosBilhetesStyle(outros)}`}
-                      title={`Outros Bilhetes / Parecer: ${outros}`}
-                    >
-                      {outros}
+                  {(subAnalise || hasOutros) && (
+                    <div className="flex flex-wrap items-center gap-1 mt-1">
+                      {subAnalise && (
+                        <span
+                          className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border tracking-tight ${
+                            subAnalise === 'AGUARDANDO'
+                              ? 'text-sky-800 bg-sky-50 border-sky-200'
+                              : 'text-blue-800 bg-blue-50 border-blue-200'
+                          }`}
+                          title={`Sub-status de EM ANÁLISE: ${subAnalise}`}
+                        >
+                          {subAnalise}
+                        </span>
+                      )}
+                      {hasOutros && (
+                        <span
+                          className={`text-[10.5px] font-sans tracking-tight ${getOutrosBilhetesStyle(outros)}`}
+                          title={`Outros Bilhetes / Parecer: ${outros}`}
+                        >
+                          {outros}
+                        </span>
+                      )}
                     </div>
                   )}
                   {showAlertaBilhete && (
                     <div
-                      className="inline-flex items-center gap-1 text-[10.5px] font-sans mt-0.5 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-300 text-amber-900 font-semibold tracking-tight"
+                      className="inline-flex items-start gap-1 text-[10.5px] leading-tight font-sans mt-1 px-1.5 py-1 rounded bg-amber-50 border border-amber-300 text-amber-900 font-semibold tracking-tight"
                       title={`Alerta: bilhete ultrapassou 15 dias em ${prazoInfo.dataIndeferimentoBR} — passível de indeferimento manual`}
                     >
-                      <AlertCircle className="w-3 h-3 text-amber-700 shrink-0" />
-                      <span>Alerta: bilhete &gt;15d ({prazoInfo.dataIndeferimentoBR}) — Passível de indeferimento</span>
+                      <AlertCircle className="w-3 h-3 text-amber-700 shrink-0 mt-0.5" />
+                      <span className="flex flex-col">
+                        <span>Alerta: bilhete &gt;15d ({prazoInfo.dataIndeferimentoBR})</span>
+                        <span>Passível de indeferimento</span>
+                      </span>
                     </div>
                   )}
                 </>

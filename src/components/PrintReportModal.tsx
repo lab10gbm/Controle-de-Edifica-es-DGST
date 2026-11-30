@@ -1,6 +1,6 @@
 import React from 'react';
 import { BuildingNotification } from '../types';
-import { formatDateBR, formatProcesso } from '../utils/helpers';
+import { formatDateBR, formatProcesso, resolveProcessStatusDisplay } from '../utils/helpers';
 import { Printer, X, Shield, Calendar, MapPin, User, FileText } from 'lucide-react';
 
 interface PrintReportModalProps {
@@ -93,7 +93,15 @@ export const PrintReportModal: React.FC<PrintReportModalProps> = ({
                 </div>
                 <div>
                   <span className="text-[11px] font-semibold uppercase text-slate-500 block">Status Atual</span>
-                  <span className="text-base font-bold text-red-800 uppercase">{singleRecord.status}</span>
+                  {(() => {
+                    const sd = resolveProcessStatusDisplay(singleRecord);
+                    return (
+                      <span className="text-base font-bold text-red-800 uppercase">
+                        {sd.mainStatus}
+                        {sd.subStatusAnalise ? ` (${sd.subStatusAnalise})` : ''}
+                      </span>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -189,7 +197,15 @@ export const PrintReportModal: React.FC<PrintReportModalProps> = ({
                   </div>
                   <div>
                     <span className="text-slate-500">Situação:</span>{' '}
-                    <strong className="text-red-800 block mt-0.5">{singleRecord.status || singleRecord.detalhesSST?.situacao}</strong>
+                    {(() => {
+                      const sd = resolveProcessStatusDisplay(singleRecord);
+                      return (
+                        <strong className="text-red-800 block mt-0.5">
+                          {sd.mainStatus}
+                          {sd.subStatusAnalise ? ` · ${sd.subStatusAnalise}` : ''}
+                        </strong>
+                      );
+                    })()}
                   </div>
                   <div>
                     <span className="text-slate-500">1º Bilhete (Data):</span>{' '}
@@ -312,7 +328,19 @@ export const PrintReportModal: React.FC<PrintReportModalProps> = ({
                         {formatDateBR(item.dataEntrada || item.dataExpedicao)}
                       </td>
                       <td className="p-2 border-r border-slate-200 font-medium text-slate-800">
-                        {item.status}
+                        {(() => {
+                          const sd = resolveProcessStatusDisplay(item);
+                          return (
+                            <>
+                              <span>{sd.mainStatus}</span>
+                              {(sd.subStatusAnalise || sd.bilheteSubStatus) && (
+                                <span className="block text-[10px] text-slate-600">
+                                  {[sd.subStatusAnalise, sd.bilheteSubStatus].filter(Boolean).join(' · ')}
+                                </span>
+                              )}
+                            </>
+                          );
+                        })()}
                       </td>
                       <td className="p-2 border-r border-slate-200 font-mono text-slate-700">
                         {formatDateBR(item.dataTramite || item.dataValidade)}
