@@ -206,9 +206,7 @@ export async function signInWithBravoRg(rg: string, password: string): Promise<B
 
     let friendlyMessage =
       serverMessage || `Falha na autenticação (HTTP ${response.status} · ${code}).`;
-    if (response.status === 400) {
-      friendlyMessage = 'Preencha corretamente o RG e a senha.';
-    } else if (response.status === 401 && code === 'INVALID_CREDENTIALS') {
+    if (response.status === 401 && code === 'INVALID_CREDENTIALS') {
       friendlyMessage = 'RG ou senha incorretos.';
     } else if (response.status === 401) {
       friendlyMessage =
@@ -216,9 +214,6 @@ export async function signInWithBravoRg(rg: string, password: string): Promise<B
     } else if (response.status === 403 && code === 'PASSWORD_SETUP_REQUIRED') {
       friendlyMessage =
         'Sua conta ainda usa a senha padrão inicial. Acesse o Bravo para definir sua senha pessoal antes de entrar.';
-    } else if (response.status === 403 && code === 'DGST_ACCESS_DENIED') {
-      friendlyMessage =
-        'Este RG não possui permissão liberada para o módulo Controle de Edificações (DGST).';
     } else if (response.status === 404 || code === 'USER_NOT_FOUND') {
       friendlyMessage = 'RG não encontrado no cadastro do Bravo.';
     } else if (response.status === 503) {

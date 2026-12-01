@@ -137,8 +137,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onError }) => {
               Acesso ao Banco em Nuvem (DGST / Bravo)
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Entre com seu <strong>RG e senha</strong> cadastrados no sistema Bravo (módulo{' '}
-              <em>controle-edificacoes-dgst</em>) ou utilize uma conta Google como alternativa.
+              Entre com seu <strong>RG e senha</strong> cadastrados no Conexão Bravo
+              ou utilize uma conta Google como alternativa. No primeiro acesso, cadastre
+              sua senha pessoal e e-mail no Bravo.
             </p>
           </div>
 
@@ -316,7 +317,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onError }) => {
               <div>
                 <p className="font-semibold text-slate-800">Acesso Controlado pelo Bravo</p>
                 <p className="text-slate-500">
-                  Somente RGs habilitados no módulo DGST ou contas Google verificadas acessam seus registros.
+                  Usuários do Bravo com senha pessoal ou contas Google verificadas acessam seus registros.
                 </p>
               </div>
             </div>

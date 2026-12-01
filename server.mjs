@@ -187,7 +187,8 @@ app.post('/api/auth/bravo-login', async (req, res) => {
     return;
   }
 
-  if (rg.length > 32 || !/^[a-zA-Z0-9._-]+$/.test(rg) || password.length > 256) {
+  const safeRg = rg.toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^0+/, '') || rg.replace(/[^A-Z0-9]/gi, '');
+  if (rg.length > 32 || !safeRg || password.length > 256) {
     res.status(400).json({
       success: false,
       error: 'INVALID_INPUT',
@@ -230,7 +231,7 @@ app.post('/api/auth/bravo-login', async (req, res) => {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${bridgeSecret}`,
       },
-      body: JSON.stringify({ rg, password }),
+      body: JSON.stringify({ rg: safeRg, password }),
       signal: AbortSignal.timeout(12000),
     });
     bravoText = await bravoRes.text();
@@ -260,6 +261,9 @@ app.post('/api/auth/bravo-login', async (req, res) => {
       'BRAVO_AUTH_FAILED';
     const message =
       (typeof bravoData?.message === 'string' && bravoData.message) ||
+      (bravoRes.status === 401 && code === 'Acesso negado'
+        ? 'A comunicação com o Bravo foi recusada. Verifique o segredo da ponte nos dois servidores.'
+        : '') ||
       (bravoRes.status === 401
         ? 'RG ou senha inválidos.'
         : bravoRes.status === 403
