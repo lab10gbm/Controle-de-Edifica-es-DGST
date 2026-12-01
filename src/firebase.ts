@@ -182,18 +182,30 @@ export async function signInWithBravoRg(rg: string, password: string): Promise<B
     );
   }
 
+  const rawText = await response.text().catch(() => '');
   let payload: Record<string, any> | null = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
+  if (rawText) {
+    try {
+      payload = JSON.parse(rawText);
+    } catch {
+      payload = null;
+    }
+  }
+
+  if (!payload) {
+    const looksLikeHtml = rawText.trim().startsWith('<');
+    const diagnostic = looksLikeHtml
+      ? `A rota /api/auth/bravo-login retornou HTML (HTTP ${response.status}) em vez da API. Inicie o app com server.mjs (npm run dev ou npm start).`
+      : `Resposta inválida do servidor na rota /api/auth/bravo-login (HTTP ${response.status}).`;
+    throw new BravoAuthError(diagnostic, 'INVALID_SERVER_RESPONSE', response.status || 502);
   }
 
   if (!response.ok || !payload?.customToken) {
     const code = String(payload?.code || payload?.error || 'BRAVO_AUTH_FAILED');
     const serverMessage = typeof payload?.message === 'string' ? payload.message : '';
 
-    let friendlyMessage = serverMessage || 'Não foi possível validar o acesso com RG e senha.';
+    let friendlyMessage =
+      serverMessage || `Falha na autenticação (HTTP ${response.status} · ${code}).`;
     if (response.status === 400) {
       friendlyMessage = 'Preencha corretamente o RG e a senha.';
     } else if (response.status === 401 && code === 'INVALID_CREDENTIALS') {

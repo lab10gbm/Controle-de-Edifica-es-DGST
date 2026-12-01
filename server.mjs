@@ -277,9 +277,20 @@ app.post('/api/auth/bravo-login', async (req, res) => {
     return;
   }
 
-  const verifiedRg = String(bravoData?.rg || rg).trim();
-  const verifiedName = String(bravoData?.name || '').trim().slice(0, 160);
-  const isAdmin = Boolean(bravoData?.isAdmin);
+  if (!bravoData || typeof bravoData !== 'object' || bravoData.success !== true || !bravoData.rg) {
+    res.status(502).json({
+      success: false,
+      error: 'INVALID_BRAVO_RESPONSE',
+      code: 'INVALID_BRAVO_RESPONSE',
+      message:
+        'O servidor configurado em BRAVO_URL não retornou uma resposta JSON válida em /api/dgst/verify-login. Verifique a variável BRAVO_URL.',
+    });
+    return;
+  }
+
+  const verifiedRg = String(bravoData.rg).trim();
+  const verifiedName = String(bravoData.name || '').trim().slice(0, 160);
+  const isAdmin = Boolean(bravoData.isAdmin);
   const targetUid = resolveTargetUid(verifiedRg);
 
   try {
