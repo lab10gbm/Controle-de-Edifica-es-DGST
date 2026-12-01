@@ -15,6 +15,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
+    function isValidUserId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_:-]+$');
+    }
+
     function isValidYearId(yearId) {
       return yearId is string && yearId.size() == 4 && yearId.matches('^[0-9]{4}$');
     }
@@ -31,10 +35,21 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
+    function isVerifiedGoogleUser() {
       return isSignedIn()
-        && request.auth.token.email_verified == true
-        && request.auth.token.email == 'sst10gbm@gmail.com';
+        && request.auth.token.email_verified == true;
+    }
+
+    function isBravoUser() {
+      return isSignedIn()
+        && request.auth.token.get('bravoAuth', false) == true
+        && request.auth.token.get('rg', '') is string
+        && request.auth.token.get('rg', '').size() >= 1
+        && request.auth.token.get('rg', '').size() <= 32;
+    }
+
+    function isVerifiedUser() {
+      return isVerifiedGoogleUser() || isBravoUser();
     }
 
     function isOwner(userId) {
@@ -42,7 +57,8 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedUser();
+      return (isVerifiedGoogleUser() && request.auth.token.email == 'sst10gbm@gmail.com')
+        || (isBravoUser() && request.auth.token.get('isAdmin', false) == true);
     }
 
     function isAdmin() {
@@ -270,16 +286,16 @@ service cloud.firestore {
     // Perfis de Usuário e Base Anual SST
     // -------------------------------------------------------------------------
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow get: if isValidUserId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isVerifiedUser() && resource.data.uid == request.auth.uid;
 
-      allow create: if isValidId(userId)
+      allow create: if isValidUserId(userId)
         && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isValidId(userId)
+      allow update: if isValidUserId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
@@ -297,10 +313,10 @@ service cloud.firestore {
 
       // Módulo de Notificações / Fiscalização (DGST - 10º GBM)
       match /fiscalizacoes/{fiscalizacaoId} {
-        allow get: if isValidId(userId) && isValidId(fiscalizacaoId) && (isOwner(userId) || isAdmin());
+        allow get: if isValidUserId(userId) && isValidId(fiscalizacaoId) && (isOwner(userId) || isAdmin());
         allow list: if isOwner(userId) && resource.data.ownerUid == request.auth.uid;
 
-        allow create: if isValidId(userId)
+        allow create: if isValidUserId(userId)
           && isValidId(fiscalizacaoId)
           && isOwner(userId)
           && isValidFiscalizacao(incoming(), userId, fiscalizacaoId)
@@ -308,7 +324,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && existsAfter(/databases/$(database)/documents/users/$(userId));
 
-        allow update: if isValidId(userId)
+        allow update: if isValidUserId(userId)
           && isValidId(fiscalizacaoId)
           && isValidFiscalizacao(incoming(), userId, fiscalizacaoId)
           && incoming().id == existing().id
@@ -337,17 +353,17 @@ service cloud.firestore {
             )
           );
 
-        allow delete: if isValidId(userId)
+        allow delete: if isValidUserId(userId)
           && isValidId(fiscalizacaoId)
           && (isOwner(userId) || isAdmin());
       }
 
       // Contêiner de Exercício Anual (ex: 2026, 2027)
       match /years/{yearId} {
-        allow get: if isValidId(userId) && isValidYearId(yearId) && (isOwner(userId) || isAdmin());
+        allow get: if isValidUserId(userId) && isValidYearId(yearId) && (isOwner(userId) || isAdmin());
         allow list: if isOwner(userId) && resource.data.ownerUid == request.auth.uid;
 
-        allow create: if isValidId(userId)
+        allow create: if isValidUserId(userId)
           && isValidYearId(yearId)
           && isOwner(userId)
           && isValidFiscalYearBucket(incoming(), userId, yearId)
@@ -355,7 +371,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && existsAfter(/databases/$(database)/documents/users/$(userId));
 
-        allow update: if isValidId(userId)
+        allow update: if isValidUserId(userId)
           && isValidYearId(yearId)
           && isValidFiscalYearBucket(incoming(), userId, yearId)
           && incoming().ownerUid == existing().ownerUid
@@ -367,15 +383,15 @@ service cloud.firestore {
             || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'updatedAt']))
           );
 
-        allow delete: if isValidId(userId) && isValidYearId(yearId) && (isOwner(userId) || isAdmin());
+        allow delete: if isValidUserId(userId) && isValidYearId(yearId) && (isOwner(userId) || isAdmin());
 
         // Notificações e Processos SST do Exercício
         match /notifications/{notificationId} {
-          allow get: if isValidId(userId) && isValidYearId(yearId) && isValidId(notificationId)
+          allow get: if isValidUserId(userId) && isValidYearId(yearId) && isValidId(notificationId)
             && (isOwner(userId) || isAdmin());
           allow list: if isOwner(userId) && resource.data.ownerUid == request.auth.uid;
 
-          allow create: if isValidId(userId)
+          allow create: if isValidUserId(userId)
             && isValidYearId(yearId)
             && isValidId(notificationId)
             && isOwner(userId)
@@ -384,7 +400,7 @@ service cloud.firestore {
             && incoming().updatedAt == request.time
             && existsAfter(/databases/$(database)/documents/users/$(userId)/years/$(yearId));
 
-          allow update: if isValidId(userId)
+          allow update: if isValidUserId(userId)
             && isValidYearId(yearId)
             && isValidId(notificationId)
             && isValidNotification(incoming(), userId, yearId, notificationId)
@@ -413,7 +429,7 @@ service cloud.firestore {
               )
             );
 
-          allow delete: if isValidId(userId)
+          allow delete: if isValidUserId(userId)
             && isValidYearId(yearId)
             && isValidId(notificationId)
             && (isOwner(userId) || isAdmin());

@@ -109,6 +109,7 @@ export default function App() {
   // Auth State
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [sessionDisplayLabel, setSessionDisplayLabel] = useState<string | null>(null);
   const [fatalError, setFatalError] = useState<Error | null>(null);
 
   if (fatalError) {
@@ -169,29 +170,68 @@ export default function App() {
   // Monitor Firebase Authentication
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (firebaseUser && !isAuthorizedUser(firebaseUser)) {
+      if (!firebaseUser) {
+        setUser(null);
+        setSessionDisplayLabel(null);
+        setAuthReady(true);
+        setNotifications([]);
+        setRemoteYears([]);
+        setFiscalizacoes([]);
+        setHasActivatedNotificacoesTab(false);
+        return;
+      }
+
+      if (!isAuthorizedUser(firebaseUser)) {
         await signOutFirebase().catch(() => {});
         setUser(null);
+        setSessionDisplayLabel(null);
         setAuthReady(true);
         setNotifications([]);
         setRemoteYears([]);
         return;
       }
 
+      let bravoClaims: { rg?: string; name?: string; isAdmin?: boolean } | undefined;
+      try {
+        const tokenResult = await firebaseUser.getIdTokenResult();
+        const claims = tokenResult?.claims || {};
+        const isBravoSession = claims.bravoAuth === true && typeof claims.rg === 'string';
+
+        if (firebaseUser.providerData.length === 0 && !isBravoSession) {
+          await signOutFirebase().catch(() => {});
+          setUser(null);
+          setSessionDisplayLabel(null);
+          setAuthReady(true);
+          setNotifications([]);
+          setRemoteYears([]);
+          return;
+        }
+
+        if (isBravoSession) {
+          bravoClaims = {
+            rg: String(claims.rg),
+            name: typeof claims.name === 'string' ? claims.name : undefined,
+            isAdmin: Boolean(claims.isAdmin),
+          };
+        }
+      } catch {
+        // fallback para dados básicos do usuário caso a leitura do token falhe momentaneamente
+      }
+
+      const label =
+        firebaseUser.email ||
+        (bravoClaims?.rg
+          ? `${bravoClaims.name ? `${bravoClaims.name} · ` : ''}RG ${bravoClaims.rg}`
+          : firebaseUser.displayName || firebaseUser.uid);
+
       setUser(firebaseUser);
+      setSessionDisplayLabel(label);
       setAuthReady(true);
 
-      if (firebaseUser) {
-        try {
-          await ensureUserProfile(firebaseUser);
-        } catch (err) {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
-        }
-      } else {
-        setNotifications([]);
-        setRemoteYears([]);
-        setFiscalizacoes([]);
-        setHasActivatedNotificacoesTab(false);
+      try {
+        await ensureUserProfile(firebaseUser, bravoClaims);
+      } catch (err) {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
       }
     });
 
@@ -1188,7 +1228,7 @@ export default function App() {
         <Header
           notifications={notifications}
           fiscalizacoes={fiscalizacoes}
-          userEmail={user.email}
+          userEmail={sessionDisplayLabel || user.email || user.displayName || user.uid}
           onSignOut={handleSignOut}
           selectedYear={activeView === 'notificacoes' ? fiscalizacaoYear : selectedYear}
           availableYears={

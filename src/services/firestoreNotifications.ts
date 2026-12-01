@@ -337,18 +337,31 @@ function fromFirestoreDoc(data: Record<string, any>, docId: string, yearId: stri
   };
 }
 
-export async function ensureUserProfile(user: User): Promise<void> {
+export interface BravoUserClaims {
+  rg?: string;
+  name?: string;
+  isAdmin?: boolean;
+}
+
+export async function ensureUserProfile(
+  user: User,
+  bravoClaims?: BravoUserClaims
+): Promise<void> {
   const userRef = doc(db, 'users', user.uid);
   const path = `users/${user.uid}`;
   try {
     const snap = await getDocFromServer(userRef);
-    const displayName = clampStr(user.displayName || user.email || 'Operador SST', 160);
     const email = clampStr(user.email || '', 200);
+    const fallbackLabel = bravoClaims?.rg ? `RG ${bravoClaims.rg}` : 'Operador SST';
+    const displayName = clampStr(
+      bravoClaims?.name || user.displayName || user.email || fallbackLabel,
+      160
+    );
     const photoURL = user.photoURL ? clampStr(user.photoURL, 500) : undefined;
 
     if (!snap.exists()) {
-      const role =
-        email.toLowerCase() === 'sst10gbm@gmail.com' && user.emailVerified ? 'admin' : 'operator';
+      const isGoogleAdmin = email.toLowerCase() === 'sst10gbm@gmail.com' && user.emailVerified;
+      const role = isGoogleAdmin || bravoClaims?.isAdmin ? 'admin' : 'operator';
       const payload: Record<string, unknown> = {
         uid: user.uid,
         email,
@@ -361,14 +374,20 @@ export async function ensureUserProfile(user: User): Promise<void> {
       await setDoc(userRef, payload);
     } else {
       const existing = snap.data() as Record<string, any>;
+      const nextEmail = email || clampStr(existing.email || '', 200);
+      const nextDisplayName =
+        bravoClaims?.name || user.displayName
+          ? displayName
+          : clampStr(existing.displayName || displayName, 160);
+
       if (
-        existing.email !== email ||
-        existing.displayName !== displayName ||
+        existing.email !== nextEmail ||
+        existing.displayName !== nextDisplayName ||
         (photoURL && existing.photoURL !== photoURL)
       ) {
         const updatePayload: Record<string, unknown> = {
-          email,
-          displayName,
+          email: nextEmail,
+          displayName: nextDisplayName,
           updatedAt: serverTimestamp(),
         };
         if (photoURL) updatePayload.photoURL = photoURL;
@@ -577,7 +596,7 @@ function findNotificationRuleViolations(
   docId: string
 ): string[] {
   const violations: string[] = [];
-  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) violations.push('invalid_uid');
+  if (!/^[a-zA-Z0-9_:-]{1,128}$/.test(uid)) violations.push('invalid_uid');
   if (!/^[0-9]{4}$/.test(yearId)) violations.push('invalid_yearId');
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(docId)) violations.push('invalid_docId');
 

@@ -225,14 +225,14 @@ export const Header: React.FC<HeaderProps> = ({
 
           <span className="flex items-center gap-1.5 font-mono text-slate-300">
             <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
-            {userEmail || 'sst10gbm@gmail.com'}
+            {userEmail || 'Sessão ativa'}
           </span>
 
           {onSignOut && (
             <button
               type="button"
               onClick={onSignOut}
-              title="Encerrar sessão do Google"
+              title="Encerrar sessão"
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors cursor-pointer"
             >
               <LogOut className="w-3 h-3" />

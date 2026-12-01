@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  signInWithCustomToken,
   signInWithPopup,
   signOut,
   User,
@@ -35,10 +36,15 @@ try {
   dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 }
 
-export const AUTHORIZED_EMAIL = 'sst10gbm@gmail.com';
+export const ADMIN_EMAIL = 'sst10gbm@gmail.com';
 
 export function isAuthorizedUser(user: User | null | undefined): boolean {
-  return Boolean(user?.email && user.email.trim().toLowerCase() === AUTHORIZED_EMAIL);
+  if (!user || user.isAnonymous) return false;
+  // Usuários autenticados via custom token do Bravo não possuem providerData/email padrão
+  if (user.providerData.length === 0) {
+    return Boolean(user.uid);
+  }
+  return Boolean(user.email && user.emailVerified);
 }
 
 export const db = dbInstance;
@@ -46,7 +52,6 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({
   prompt: 'select_account',
-  login_hint: AUTHORIZED_EMAIL,
 });
 
 export enum OperationType {
@@ -120,12 +125,11 @@ export async function signInWithGoogle(): Promise<User> {
   activeSignInPromise = signInWithPopup(auth, googleProvider)
     .then(async (result) => {
       if (!isAuthorizedUser(result.user)) {
-        const attemptedEmail = result.user?.email || 'desconhecido';
         await signOut(auth);
         const err = new Error(
-          `Acesso restrito ao e-mail ${AUTHORIZED_EMAIL}. A conta "${attemptedEmail}" não tem permissão.`
+          'Esta conta Google não possui e-mail verificado para acesso ao sistema.'
         ) as Error & { code?: string };
-        err.code = 'auth/unauthorized-email';
+        err.code = 'auth/unverified-email';
         throw err;
       }
       return result.user;
@@ -134,6 +138,92 @@ export async function signInWithGoogle(): Promise<User> {
       activeSignInPromise = null;
     });
   return activeSignInPromise;
+}
+
+export interface BravoAuthResult {
+  user: User;
+  rg: string;
+  name: string;
+  isAdmin: boolean;
+}
+
+export class BravoAuthError extends Error {
+  code: string;
+  status: number;
+
+  constructor(message: string, code: string, status: number) {
+    super(message);
+    this.name = 'BravoAuthError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export async function signInWithBravoRg(rg: string, password: string): Promise<BravoAuthResult> {
+  const cleanRg = rg.trim();
+  if (!cleanRg || !password) {
+    throw new BravoAuthError('Informe o RG e a senha.', 'MISSING_FIELDS', 400);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch('/api/auth/bravo-login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ rg: cleanRg, password }),
+    });
+  } catch {
+    throw new BravoAuthError(
+      'Não foi possível conectar ao servidor de autenticação.',
+      'NETWORK_ERROR',
+      502
+    );
+  }
+
+  let payload: Record<string, any> | null = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok || !payload?.customToken) {
+    const code = String(payload?.code || payload?.error || 'BRAVO_AUTH_FAILED');
+    const serverMessage = typeof payload?.message === 'string' ? payload.message : '';
+
+    let friendlyMessage = serverMessage || 'Não foi possível validar o acesso com RG e senha.';
+    if (response.status === 400) {
+      friendlyMessage = 'Preencha corretamente o RG e a senha.';
+    } else if (response.status === 401 && code === 'INVALID_CREDENTIALS') {
+      friendlyMessage = 'RG ou senha incorretos.';
+    } else if (response.status === 401) {
+      friendlyMessage =
+        serverMessage || 'Acesso negado na comunicação com o servidor Bravo (verifique o segredo da ponte).';
+    } else if (response.status === 403 && code === 'PASSWORD_SETUP_REQUIRED') {
+      friendlyMessage =
+        'Sua conta ainda usa a senha padrão inicial. Acesse o Bravo para definir sua senha pessoal antes de entrar.';
+    } else if (response.status === 403 && code === 'DGST_ACCESS_DENIED') {
+      friendlyMessage =
+        'Este RG não possui permissão liberada para o módulo Controle de Edificações (DGST).';
+    } else if (response.status === 404 || code === 'USER_NOT_FOUND') {
+      friendlyMessage = 'RG não encontrado no cadastro do Bravo.';
+    } else if (response.status === 503) {
+      friendlyMessage =
+        serverMessage || 'A ponte de autenticação com o Bravo não está configurada no servidor.';
+    }
+
+    throw new BravoAuthError(friendlyMessage, code, response.status);
+  }
+
+  const credential = await signInWithCustomToken(auth, String(payload.customToken));
+  return {
+    user: credential.user,
+    rg: String(payload.rg || cleanRg),
+    name: String(payload.name || ''),
+    isAdmin: Boolean(payload.isAdmin),
+  };
 }
 
 export async function signOutFirebase(): Promise<void> {

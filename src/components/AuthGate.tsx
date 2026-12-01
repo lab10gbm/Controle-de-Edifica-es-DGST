@@ -9,19 +9,34 @@ import {
   Copy,
   Check,
   ExternalLink,
+  KeyRound,
+  UserCheck,
+  Eye,
+  EyeOff,
+  Loader2,
 } from 'lucide-react';
-import { signInWithGoogle, AUTHORIZED_EMAIL, firebaseConfig } from '../firebase';
+import {
+  BravoAuthError,
+  firebaseConfig,
+  signInWithBravoRg,
+  signInWithGoogle,
+} from '../firebase';
 
 interface AuthGateProps {
   onError?: (message: string) => void;
 }
 
 export const AuthGate: React.FC<AuthGateProps> = ({ onError }) => {
-  const [isLoading, setIsLoading] = useState(false);
+  const [rg, setRg] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [isBravoLoading, setIsBravoLoading] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
   const [copiedHost, setCopiedHost] = useState(false);
 
+  const isBusy = isBravoLoading || isGoogleLoading;
   const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
 
   const handleCopyHost = async () => {
@@ -35,9 +50,42 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onError }) => {
     }
   };
 
-  const handleLogin = async () => {
-    if (isLoading) return;
-    setIsLoading(true);
+  const handleBravoSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isBusy) return;
+
+    const cleanRg = rg.trim();
+    if (!cleanRg || !password) {
+      const msg = 'Informe seu RG e senha cadastrados no Bravo.';
+      setErrorMsg(msg);
+      onError?.(msg);
+      return;
+    }
+
+    setIsBravoLoading(true);
+    setErrorMsg(null);
+    setUnauthorizedHost(null);
+    try {
+      await signInWithBravoRg(cleanRg, password);
+    } catch (err: any) {
+      let msg = 'Não foi possível concluir o login por RG.';
+      if (err instanceof BravoAuthError) {
+        msg = err.message;
+      } else if (err?.code === 'auth/invalid-custom-token') {
+        msg = 'Token de sessão inválido retornado pelo servidor. Verifique a configuração do Firebase Admin.';
+      } else if (err?.message) {
+        msg = err.message;
+      }
+      setErrorMsg(msg);
+      onError?.(msg);
+    } finally {
+      setIsBravoLoading(false);
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    if (isBusy) return;
+    setIsGoogleLoading(true);
     setErrorMsg(null);
     setUnauthorizedHost(null);
     try {
@@ -54,18 +102,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onError }) => {
       } else if (code === 'auth/unauthorized-domain') {
         setUnauthorizedHost(currentHost);
         msg = `Domínio "${currentHost}" ainda não autorizado no Firebase Authentication (projeto ${firebaseConfig.projectId}).`;
-      } else if (code === 'auth/unauthorized-email') {
-        msg = err?.message || `Acesso restrito ao e-mail autorizado (${AUTHORIZED_EMAIL}).`;
-      } else {
-        console.error('Erro ao autenticar com Google:', err);
-        if (err?.message) {
-          msg = err.message;
-        }
+      } else if (err?.message) {
+        msg = err.message;
       }
       setErrorMsg(msg);
       onError?.(msg);
     } finally {
-      setIsLoading(false);
+      setIsGoogleLoading(false);
     }
   };
 
@@ -89,48 +132,89 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onError }) => {
         </div>
 
         <div className="p-6 space-y-5">
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <h2 className="text-sm font-bold text-slate-900">
-              Acesso Autenticado ao Banco em Nuvem (Firestore)
+              Acesso ao Banco em Nuvem (DGST / Bravo)
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Entre com sua conta Google institucional ou autorizada para sincronizar os processos
-              dos exercícios de <strong>2026</strong>, <strong>2027</strong> e próximos anos com
-              segurança e backup automático na nuvem gratuita.
+              Entre com seu <strong>RG e senha</strong> cadastrados no sistema Bravo (módulo{' '}
+              <em>controle-edificacoes-dgst</em>) ou utilize uma conta Google como alternativa.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 text-xs">
-            <div className="flex items-start gap-2.5 p-3 rounded-lg bg-slate-50 border border-slate-200/80">
-              <Cloud className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-semibold text-slate-800">Cache Local Offline + Plano Gratuito</p>
-                <p className="text-slate-500">
-                  Dados armazenados no navegador e sincronizados no Firestore Spark sem desperdício de
-                  cota diária de leitura.
-                </p>
+          <form onSubmit={handleBravoSubmit} className="space-y-3.5">
+            <div>
+              <label
+                htmlFor="auth-rg"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                RG Funcional
+              </label>
+              <div className="relative">
+                <UserCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="auth-rg"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="username"
+                  value={rg}
+                  onChange={(e) => setRg(e.target.value)}
+                  disabled={isBusy}
+                  placeholder="Ex: 54444"
+                  className="w-full pl-9 pr-3 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-600/20 focus:border-red-700 disabled:bg-slate-50"
+                />
               </div>
             </div>
-            <div className="flex items-start gap-2.5 p-3 rounded-lg bg-slate-50 border border-slate-200/80">
-              <CalendarRange className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-semibold text-slate-800">Separação por Ano de Exercício</p>
-                <p className="text-slate-500">
-                  O histórico de 2026 permanece preservado enquanto você trabalha no exercício de
-                  2027.
-                </p>
+
+            <div>
+              <label
+                htmlFor="auth-password"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Senha do Bravo
+              </label>
+              <div className="relative">
+                <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="auth-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  disabled={isBusy}
+                  placeholder="Digite sua senha pessoal"
+                  className="w-full pl-9 pr-10 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-600/20 focus:border-red-700 disabled:bg-slate-50"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  tabIndex={-1}
+                  aria-label={showPassword ? 'Ocultar senha' : 'Exibir senha'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
               </div>
             </div>
-            <div className="flex items-start gap-2.5 p-3 rounded-lg bg-slate-50 border border-slate-200/80">
-              <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-semibold text-slate-800">Acesso Privado e Protegido</p>
-                <p className="text-slate-500">
-                  Somente a conta autorizada (<strong>{AUTHORIZED_EMAIL}</strong>) acessa e altera os registros.
-                </p>
-              </div>
-            </div>
-          </div>
+
+            <button
+              type="submit"
+              disabled={isBusy}
+              className="w-full flex items-center justify-center gap-2 px-4 py-3 text-sm font-bold text-white bg-red-700 hover:bg-red-800 active:bg-red-900 disabled:opacity-60 rounded-xl shadow-sm transition-colors cursor-pointer"
+            >
+              {isBravoLoading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Validando RG no Bravo...</span>
+                </>
+              ) : (
+                <>
+                  <LogIn className="w-4 h-4" />
+                  <span>Entrar com RG e Senha</span>
+                </>
+              )}
+            </button>
+          </form>
 
           {errorMsg && (
             <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
@@ -181,15 +265,62 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onError }) => {
             </div>
           )}
 
+          <div className="relative flex items-center py-1">
+            <div className="flex-grow border-t border-slate-200" />
+            <span className="shrink-0 mx-3 text-[11px] font-medium text-slate-400 uppercase tracking-wider">
+              ou acesso alternativo
+            </span>
+            <div className="flex-grow border-t border-slate-200" />
+          </div>
+
           <button
             type="button"
-            onClick={handleLogin}
-            disabled={isLoading}
-            className="w-full flex items-center justify-center gap-2.5 px-4 py-3 text-sm font-bold text-white bg-red-700 hover:bg-red-800 active:bg-red-900 disabled:opacity-60 rounded-xl shadow-sm transition-colors cursor-pointer"
+            onClick={handleGoogleLogin}
+            disabled={isBusy}
+            className="w-full flex items-center justify-center gap-2.5 px-4 py-2.5 text-sm font-semibold text-slate-800 bg-white hover:bg-slate-50 active:bg-slate-100 border border-slate-300 disabled:opacity-60 rounded-xl shadow-2xs transition-colors cursor-pointer"
           >
-            <LogIn className="w-4 h-4" />
-            <span>{isLoading ? 'Conectando ao Google...' : 'Entrar com Conta Google'}</span>
+            {isGoogleLoading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin text-slate-600" />
+                <span>Conectando ao Google...</span>
+              </>
+            ) : (
+              <>
+                <LogIn className="w-4 h-4 text-slate-600" />
+                <span>Entrar com Conta Google</span>
+              </>
+            )}
           </button>
+
+          <div className="grid grid-cols-1 gap-2 text-xs pt-1">
+            <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-slate-50 border border-slate-200/80">
+              <Cloud className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold text-slate-800">Sincronização em Nuvem + Cache Local</p>
+                <p className="text-slate-500">
+                  Dados armazenados no navegador e sincronizados no Firestore sem perda de histórico.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-slate-50 border border-slate-200/80">
+              <CalendarRange className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold text-slate-800">Separação por Ano de Exercício</p>
+                <p className="text-slate-500">
+                  O histórico de 2026 permanece preservado enquanto você trabalha nos novos exercícios.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-slate-50 border border-slate-200/80">
+              <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold text-slate-800">Acesso Controlado pelo Bravo</p>
+                <p className="text-slate-500">
+                  Somente RGs habilitados no módulo DGST ou contas Google verificadas acessam seus registros.
+                </p>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
