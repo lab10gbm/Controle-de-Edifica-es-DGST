@@ -19,6 +19,7 @@ import {
   BravoAuthError,
   firebaseConfig,
   signInWithBravoRg,
+  signInWithEmail,
   signInWithGoogle,
 } from '../firebase';
 
@@ -54,9 +55,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onError }) => {
     e.preventDefault();
     if (isBusy) return;
 
-    const cleanRg = rg.trim();
-    if (!cleanRg || !password) {
-      const msg = 'Informe seu RG e senha cadastrados no Bravo.';
+    const cleanIdentifier = rg.trim();
+    const isEmailLogin = cleanIdentifier.includes('@');
+
+    if (!cleanIdentifier || !password) {
+      const msg = isEmailLogin
+        ? 'Informe seu e-mail autorizado e senha.'
+        : 'Informe seu RG ou e-mail autorizado e senha.';
       setErrorMsg(msg);
       onError?.(msg);
       return;
@@ -66,13 +71,32 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onError }) => {
     setErrorMsg(null);
     setUnauthorizedHost(null);
     try {
-      await signInWithBravoRg(cleanRg, password);
+      if (isEmailLogin) {
+        await signInWithEmail(cleanIdentifier, password);
+      } else {
+        await signInWithBravoRg(cleanIdentifier, password);
+      }
     } catch (err: any) {
-      let msg = 'Não foi possível concluir o login por RG.';
+      const code = err?.code || '';
+      let msg = isEmailLogin
+        ? 'Não foi possível concluir o login com e-mail e senha.'
+        : 'Não foi possível concluir o login por RG.';
       if (err instanceof BravoAuthError) {
         msg = err.message;
-      } else if (err?.code === 'auth/invalid-custom-token') {
+      } else if (code === 'auth/invalid-custom-token') {
         msg = 'Token de sessão inválido retornado pelo servidor. Verifique a configuração do Firebase Admin.';
+      } else if (code === 'auth/operation-not-allowed') {
+        msg =
+          'O login por E-mail/Senha ainda não está ativado no Firebase Authentication. Ative o provedor "E-mail/senha" no Firebase Console ou clique em "Entrar com Conta Google".';
+      } else if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
+        msg =
+          'E-mail ou senha incorretos, ou conta ainda não cadastrada em E-mail/Senha no Firebase Console. Você também pode entrar clicando em "Entrar com Conta Google".';
+      } else if (code === 'auth/too-many-requests') {
+        msg = 'Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.';
       } else if (err?.message) {
         msg = err.message;
       }
@@ -137,9 +161,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onError }) => {
               Acesso ao Banco em Nuvem (DGST / Bravo)
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Entre com seu <strong>RG e senha</strong> cadastrados no Conexão Bravo
-              ou utilize uma conta Google como alternativa. No primeiro acesso, cadastre
-              sua senha pessoal e e-mail no Bravo.
+              Entre com seu <strong>RG e senha</strong> cadastrados no sistema Bravo (módulo{' '}
+              <em>controle-edificacoes-dgst</em>), com um <strong>e-mail autorizado e senha</strong> ou utilize sua conta Google.
             </p>
           </div>
 
@@ -149,19 +172,18 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onError }) => {
                 htmlFor="auth-rg"
                 className="block text-xs font-semibold text-slate-700 mb-1"
               >
-                RG Funcional
+                RG Funcional ou E-mail
               </label>
               <div className="relative">
                 <UserCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="auth-rg"
                   type="text"
-                  inputMode="numeric"
                   autoComplete="username"
                   value={rg}
                   onChange={(e) => setRg(e.target.value)}
                   disabled={isBusy}
-                  placeholder="Ex: 54444"
+                  placeholder="Ex: 54444 ou usuario@gmail.com"
                   className="w-full pl-9 pr-3 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-600/20 focus:border-red-700 disabled:bg-slate-50"
                 />
               </div>
@@ -172,7 +194,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onError }) => {
                 htmlFor="auth-password"
                 className="block text-xs font-semibold text-slate-700 mb-1"
               >
-                Senha do Bravo
+                Senha
               </label>
               <div className="relative">
                 <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -206,12 +228,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onError }) => {
               {isBravoLoading ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Validando RG no Bravo...</span>
+                  <span>
+                    {rg.trim().includes('@') ? 'Validando e-mail...' : 'Validando RG no Bravo...'}
+                  </span>
                 </>
               ) : (
                 <>
                   <LogIn className="w-4 h-4" />
-                  <span>Entrar com RG e Senha</span>
+                  <span>Entrar</span>
                 </>
               )}
             </button>
@@ -317,7 +341,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onError }) => {
               <div>
                 <p className="font-semibold text-slate-800">Acesso Controlado pelo Bravo</p>
                 <p className="text-slate-500">
-                  Usuários do Bravo com senha pessoal ou contas Google verificadas acessam seus registros.
+                  Somente RGs habilitados no módulo DGST ou contas Google verificadas acessam seus registros.
                 </p>
               </div>
             </div>

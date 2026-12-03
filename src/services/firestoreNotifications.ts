@@ -544,27 +544,6 @@ function isFirestoreTimestampLike(val: unknown): boolean {
   );
 }
 
-function hasLegacyNotificationSchemaMismatch(
-  existingData: Record<string, any>,
-  uid: string,
-  yearId: string,
-  docId: string
-): boolean {
-  if (existingData.id !== docId) return true;
-  if (existingData.ownerUid !== uid) return true;
-  if (existingData.anoExercicio !== yearId) return true;
-  if (typeof existingData.criadoEm !== 'string' || !existingData.criadoEm || existingData.criadoEm.length > 64) return true;
-  if (!isFirestoreTimestampLike(existingData.createdAt)) return true;
-
-  for (const reqKey of REQUIRED_NOTIFICATION_KEYS) {
-    if (!(reqKey in existingData)) return true;
-  }
-  for (const key of Object.keys(existingData)) {
-    if (!ALLOWED_NOTIFICATION_KEYS.has(key)) return true;
-  }
-  return false;
-}
-
 const ALLOWED_DETALHES_SST_KEYS = new Set([
   'codigo', 'dataBase', 'entradaSST', 'entradaOBM', 'diasEntrada',
   'processoAntigo', 'numDocAntigo', 'envioDirDivisao', 'diasEnvioDivisao',
@@ -768,67 +747,88 @@ async function updateNotificationDocWithRepair(
       throw error;
     }
 
-    const snap = await getDocFromServer(targetRef);
-    if (!snap.exists()) {
-      await setDoc(targetRef, {
+    let repairStep = 'getDocFromServer';
+    try {
+      const snap = await getDocFromServer(targetRef);
+      if (!snap.exists()) {
+        const missingDocCandidate: Record<string, unknown> = {
+          ...updatable,
+          id: docId,
+          ownerUid: uid,
+          anoExercicio: yearId,
+          criadoEm: clampStr(fallbackRecord.criadoEm || nowISO, 64),
+        };
+        const missingViolations = findNotificationRuleViolations(
+          missingDocCandidate,
+          uid,
+          yearId,
+          docId
+        );
+        if (missingViolations.length > 0) {
+          throw new Error(`${msg} [violations=${missingViolations.join(',')}]`);
+        }
+
+        repairStep = 'setDoc_missing';
+        await setDoc(targetRef, {
+          ...missingDocCandidate,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      }
+
+      const existingData = snap.data() as Record<string, any>;
+      const isOwnedDoc = !existingData.ownerUid || existingData.ownerUid === uid;
+      if (!isOwnedDoc) {
+        repairStep = 'ownership_mismatch';
+        throw new Error(`${msg} [repairStep=${repairStep}]`);
+      }
+
+      const resolvedCriadoEm = clampStr(
+        (typeof existingData.criadoEm === 'string' && existingData.criadoEm) ||
+          fallbackRecord.criadoEm ||
+          nowISO,
+        64
+      );
+
+      const candidateDoc: Record<string, unknown> = {
         ...updatable,
         id: docId,
         ownerUid: uid,
         anoExercicio: yearId,
-        criadoEm: clampStr(fallbackRecord.criadoEm || nowISO, 64),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      return;
-    }
+        criadoEm: resolvedCriadoEm,
+      };
 
-    const existingData = snap.data() as Record<string, any>;
-    const resolvedCriadoEm = clampStr(
-      (typeof existingData.criadoEm === 'string' && existingData.criadoEm) ||
-        fallbackRecord.criadoEm ||
-        nowISO,
-      64
-    );
+      const violations = findNotificationRuleViolations(candidateDoc, uid, yearId, docId);
+      if (violations.length > 0) {
+        console.error('Firestore notification payload rule violations:', {
+          docId,
+          yearId,
+          violations,
+        });
+        throw new Error(`${msg} [violations=${violations.join(',')}]`);
+      }
 
-    const candidateDoc: Record<string, unknown> = {
-      ...updatable,
-      id: docId,
-      ownerUid: uid,
-      anoExercicio: yearId,
-      criadoEm: resolvedCriadoEm,
-    };
+      const preservedCreatedAt = isFirestoreTimestampLike(existingData.createdAt)
+        ? existingData.createdAt
+        : serverTimestamp();
 
-    const violations = findNotificationRuleViolations(candidateDoc, uid, yearId, docId);
-    if (violations.length > 0) {
-      console.error('Firestore notification payload rule violations:', {
-        docId,
-        yearId,
-        violations,
-      });
-      throw error;
-    }
-
-    const legacyMismatch = hasLegacyNotificationSchemaMismatch(
-      existingData,
-      uid,
-      yearId,
-      docId
-    );
-    const isOwnedDoc = !existingData.ownerUid || existingData.ownerUid === uid;
-
-    if (legacyMismatch || isOwnedDoc) {
-      // Sequential delete + set avoids Firestore single-batch conflicts and
-      // any update-only resource mismatch while still enforcing allow delete + allow create rules.
-      await deleteDoc(targetRef);
+      // Atualização atômica in-place: nunca exclui o documento existente antes de gravar,
+      // evitando qualquer perda de dados caso uma regra bloqueie ou a rede falhe.
+      repairStep = 'setDoc_inplace_repair';
       await setDoc(targetRef, {
         ...candidateDoc,
-        createdAt: serverTimestamp(),
+        createdAt: preservedCreatedAt,
         updatedAt: serverTimestamp(),
       });
-      return;
+    } catch (repairError) {
+      const repairMsg =
+        repairError instanceof Error ? repairError.message : String(repairError);
+      if (repairMsg.includes('[violations=') || repairMsg.includes('[repairStep=')) {
+        throw repairError;
+      }
+      throw new Error(`${repairMsg} [repairStep=${repairStep}; initialError=${msg}]`);
     }
-
-    throw error;
   }
 }
 

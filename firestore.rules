@@ -35,9 +35,19 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isAuthorizedEmail(email) {
+      return email is string
+        && email.lower() in [
+          'sst10gbm@gmail.com',
+          'mrblous@gmail.com',
+          'lab.10gbm@gmail.com'
+        ];
+    }
+
     function isVerifiedGoogleUser() {
       return isSignedIn()
-        && request.auth.token.email_verified == true;
+        && request.auth.token.email_verified == true
+        && isAuthorizedEmail(request.auth.token.get('email', ''));
     }
 
     function isBravoUser() {
@@ -57,7 +67,7 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return (isVerifiedGoogleUser() && request.auth.token.email == 'sst10gbm@gmail.com')
+      return (isVerifiedGoogleUser() && request.auth.token.get('email', '').lower() == 'sst10gbm@gmail.com')
         || (isBravoUser() && request.auth.token.get('isAdmin', false) == true);
     }
 
@@ -322,7 +332,10 @@ service cloud.firestore {
           && isValidFiscalizacao(incoming(), userId, fiscalizacaoId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && existsAfter(/databases/$(database)/documents/users/$(userId));
+          && (
+            exists(/databases/$(database)/documents/users/$(userId))
+            || existsAfter(/databases/$(database)/documents/users/$(userId))
+          );
 
         allow update: if isValidUserId(userId)
           && isValidId(fiscalizacaoId)
@@ -369,7 +382,10 @@ service cloud.firestore {
           && isValidFiscalYearBucket(incoming(), userId, yearId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && existsAfter(/databases/$(database)/documents/users/$(userId));
+          && (
+            exists(/databases/$(database)/documents/users/$(userId))
+            || existsAfter(/databases/$(database)/documents/users/$(userId))
+          );
 
         allow update: if isValidUserId(userId)
           && isValidYearId(yearId)
@@ -398,22 +414,28 @@ service cloud.firestore {
             && isValidNotification(incoming(), userId, yearId, notificationId)
             && incoming().createdAt == request.time
             && incoming().updatedAt == request.time
-            && existsAfter(/databases/$(database)/documents/users/$(userId)/years/$(yearId));
+            && (
+              exists(/databases/$(database)/documents/users/$(userId)/years/$(yearId))
+              || existsAfter(/databases/$(database)/documents/users/$(userId)/years/$(yearId))
+            );
 
           allow update: if isValidUserId(userId)
             && isValidYearId(yearId)
             && isValidId(notificationId)
             && isValidNotification(incoming(), userId, yearId, notificationId)
-            && incoming().id == existing().id
-            && incoming().ownerUid == existing().ownerUid
-            && incoming().anoExercicio == existing().anoExercicio
-            && incoming().createdAt == existing().createdAt
+            && (!('id' in existing()) || incoming().id == existing().id)
+            && (!('ownerUid' in existing()) || existing().ownerUid == '' || incoming().ownerUid == existing().ownerUid)
+            && (!('anoExercicio' in existing()) || incoming().anoExercicio == existing().anoExercicio)
+            && (
+              (('createdAt' in existing()) && (existing().createdAt is timestamp) && incoming().createdAt == existing().createdAt)
+              || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
+            )
             && incoming().updatedAt == request.time
             && (
               isAdmin()
               || (
                 isOwner(userId)
-                && existing().status != 'Encerrado'
+                && (!('status' in existing()) || existing().status != 'Encerrado')
                 && (
                   incoming().diff(existing()).affectedKeys().hasOnly(['oculto', 'atualizadoEm', 'updatedAt'])
                   || incoming().diff(existing()).affectedKeys().hasOnly(['historico', 'detalhesSST', 'atualizadoEm', 'updatedAt'])
@@ -425,6 +447,25 @@ service cloud.firestore {
                     'fiscalResponsavel', 'matriculaFiscal', 'processoAdministrativo',
                     'exigencias', 'observacoes', 'historico', 'atualizadoEm', 'updatedAt'
                   ])
+                  || (
+                    (
+                      !('id' in existing())
+                      || !('ownerUid' in existing())
+                      || !('anoExercicio' in existing())
+                      || !('criadoEm' in existing())
+                      || !('createdAt' in existing())
+                      || !(existing().createdAt is timestamp)
+                      || !existing().keys().hasOnly([
+                        'id', 'ownerUid', 'anoExercicio', 'numero', 'processo', 'codigoDocumento',
+                        'edificacao', 'requerente', 'requerenteCpfCnpj', 'tipoProcesso', 'origem', 'status', 'tipoDocumento',
+                        'obm', 'dataExpedicao', 'dataEntrada', 'dataValidade', 'dataTramite', 'oculto',
+                        'detalhesSST', 'endereco', 'proprietario', 'fiscalResponsavel', 'matriculaFiscal',
+                        'processoAdministrativo', 'exigencias', 'observacoes', 'historico',
+                        'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+                      ])
+                    )
+                    && (!('criadoEm' in existing()) || !(existing().criadoEm is string) || existing().criadoEm == '' || incoming().criadoEm == existing().criadoEm)
+                  )
                 )
               )
             );
