@@ -95,7 +95,11 @@ async function apiGet<T>(url: string): Promise<T> {
   const res = await apiFetch(url);
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`GET ${url} → ${res.status}: ${text}`);
+    throw new Error(`GET ${url} → ${res.status}: ${text.slice(0, 200)}`);
+  }
+  const ct = res.headers.get('content-type') || '';
+  if (!ct.includes('application/json')) {
+    throw new Error(`GET ${url} → resposta não-JSON (${ct})`);
   }
   return res.json() as Promise<T>;
 }
@@ -104,7 +108,11 @@ async function apiPost<T = { ok: boolean }>(url: string, body: unknown): Promise
   const res = await apiFetch(url, { method: 'POST', body: JSON.stringify(body) });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`POST ${url} → ${res.status}: ${text}`);
+    throw new Error(`POST ${url} → ${res.status}: ${text.slice(0, 200)}`);
+  }
+  const ct = res.headers.get('content-type') || '';
+  if (!ct.includes('application/json')) {
+    throw new Error(`POST ${url} → resposta não-JSON (${ct})`);
   }
   return res.json() as Promise<T>;
 }
@@ -113,7 +121,11 @@ async function apiPatch<T = { ok: boolean }>(url: string, body: unknown): Promis
   const res = await apiFetch(url, { method: 'PATCH', body: JSON.stringify(body) });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`PATCH ${url} → ${res.status}: ${text}`);
+    throw new Error(`PATCH ${url} → ${res.status}: ${text.slice(0, 200)}`);
+  }
+  const ct = res.headers.get('content-type') || '';
+  if (!ct.includes('application/json')) {
+    throw new Error(`PATCH ${url} → resposta não-JSON (${ct})`);
   }
   return res.json() as Promise<T>;
 }
@@ -122,7 +134,7 @@ async function apiDelete(url: string): Promise<void> {
   const res = await apiFetch(url, { method: 'DELETE' });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`DELETE ${url} → ${res.status}: ${text}`);
+    throw new Error(`DELETE ${url} → ${res.status}: ${text.slice(0, 200)}`);
   }
 }
 
@@ -138,11 +150,16 @@ function pollingSubscribe<T>(
     try {
       const res = await fetch(buildUrl());
       if (res.ok) {
-        const data = await res.json();
-        onData(data as T);
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const data = await res.json();
+          onData(data as T);
+        }
+        // resposta não-JSON (HTML de erro) é ignorada silenciosamente
       }
+      // 503 / 404 / outros erros HTTP: ignorar, tentar de novo no próximo ciclo
     } catch {
-      // network errors are silently retried
+      // erro de rede: ignorar, tentar de novo
     }
     if (active) setTimeout(poll, intervalMs);
   };

@@ -160,13 +160,21 @@ app.disable('x-powered-by');
 app.use(express.json({ limit: '4mb' }));
 
 // ─── Neon data-layer router ──────────────────────────────────────────────────
-const neonPool = new Pool({
-  connectionString: process.env.BOLETIM_DATABASE_URL || process.env.DATABASE_URL,
-  max: 5,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 10000,
-  ssl: { rejectUnauthorized: false },
-});
+const rawNeonUrl = (process.env.BOLETIM_DATABASE_URL || process.env.DATABASE_URL || '').trim().replace(/^"|"$/g, '');
+let neonPool = null;
+if (rawNeonUrl) {
+  neonPool = new Pool({
+    connectionString: rawNeonUrl,
+    max: 5,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 10000,
+  });
+  neonPool.on('error', (err) => {
+    console.error('[Neon] Pool error (non-fatal):', err.message);
+  });
+} else {
+  console.warn('[Neon] BOLETIM_DATABASE_URL não definida — rotas /api/dgst/* retornarão 503.');
+}
 app.use(createDgstRouter(neonPool));
 // ────────────────────────────────────────────────────────────────────────────
 

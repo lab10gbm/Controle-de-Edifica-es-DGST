@@ -33,6 +33,15 @@ function safeId(raw) {
   return raw;
 }
 
+/** Middleware que aborta com 503 quando o pool não está configurado. */
+function requirePool(pool, res) {
+  if (!pool) {
+    res.status(503).json({ error: 'NEON_UNAVAILABLE', message: 'BOLETIM_DATABASE_URL não configurada no servidor.' });
+    return false;
+  }
+  return true;
+}
+
 /** Turn a Neon timestamptz into an ISO string (or fallback). */
 function ts(val, fallback = new Date().toISOString()) {
   if (!val) return fallback;
@@ -163,6 +172,14 @@ function mapTemplate(row) {
 export function createDgstRouter(pool) {
 
   const r = Router();
+
+  // Rejeita toda rota /api/dgst/* imediatamente se o pool não estiver disponível
+  r.use('/api/dgst', (_req, res, next) => {
+    if (!pool) {
+      return res.status(503).json({ error: 'NEON_UNAVAILABLE', message: 'BOLETIM_DATABASE_URL não configurada no servidor.' });
+    }
+    next();
+  });
 
   // ══════════════════════════════════════════════════════
   // NOTIFICATIONS
