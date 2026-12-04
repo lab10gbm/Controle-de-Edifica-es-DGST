@@ -1324,6 +1324,75 @@ export default function App() {
     }
   };
 
+  // ── Exportar Backup Completo ──────────────────────────────────────────────
+  const [isExportingBackup, setIsExportingBackup] = useState(false);
+
+  const handleExportBackup = useCallback(async () => {
+    if (isExportingBackup) return;
+    setIsExportingBackup(true);
+    try {
+      const { getDocs, collection } = await import('firebase/firestore');
+      const { db } = await import('./firebase');
+      const uid = user?.uid ?? 'desconhecido';
+
+      // Buscar dados que ainda não estão em memória (textTemplates e minutas
+      // podem estar vazios se o usuário não visitou aquela aba)
+      let allTextTemplates = textTemplates;
+      let allMinutas = minutasAndamento;
+      try {
+        if (allTextTemplates.length === 0) {
+          const snap = await getDocs(collection(db, 'users', uid, 'textTemplates'));
+          allTextTemplates = snap.docs.map((d) => ({ id: d.id, ...d.data() } as any));
+        }
+      } catch { /* usa o que tem em memória */ }
+      try {
+        if (allMinutas.length === 0) {
+          const snap = await getDocs(collection(db, 'minutasAndamento'));
+          allMinutas = snap.docs.map((d) => ({ id: d.id, ...d.data() } as any));
+        }
+      } catch { /* usa o que tem em memória */ }
+
+      const backup = {
+        exportadoEm: new Date().toISOString(),
+        versao: '1.0',
+        uid,
+        email: user?.email ?? null,
+        totais: {
+          notifications: notifications.length,
+          fiscalizacoes: fiscalizacoes.length,
+          textTemplates: allTextTemplates.length,
+          minutasAndamento: allMinutas.length,
+        },
+        notifications,
+        fiscalizacoes,
+        textTemplates: allTextTemplates,
+        minutasAndamento: allMinutas,
+      };
+
+      const json = JSON.stringify(backup, null, 2);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const dataStr = new Date().toISOString().slice(0, 10);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `dgst-backup-${dataStr}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      addToast(
+        'success',
+        'Backup exportado',
+        `${backup.totais.notifications} processos · ${backup.totais.fiscalizacoes} fiscalizações · ${backup.totais.textTemplates} modelos · ${backup.totais.minutasAndamento} minutas`
+      );
+    } catch (err: any) {
+      addToast('warning', 'Erro ao exportar', err?.message ?? 'Falha desconhecida.');
+    } finally {
+      setIsExportingBackup(false);
+    }
+  }, [isExportingBackup, user, notifications, fiscalizacoes, textTemplates, minutasAndamento]);
+
   // Loading auth screen
   if (!authReady) {
     return (
@@ -1381,6 +1450,8 @@ export default function App() {
             setActiveView('modelos');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
+          onExportBackup={handleExportBackup}
+          isExportingBackup={isExportingBackup}
         />
       </div>
 

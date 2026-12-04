@@ -3,6 +3,11 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+// Carregar .env.local em desenvolvimento (sobrescreve .env)
+if (process.env.NODE_ENV !== 'production' && !process.env.RENDER && !process.env.VERCEL) {
+  dotenv.config({ path: new URL('.env.local', import.meta.url).pathname, override: true });
+}
 import { initializeApp, cert, applicationDefault, getApps, getApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 

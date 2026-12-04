@@ -13,6 +13,8 @@ import {
   ChevronDown,
   ChevronUp,
   FileText,
+  Download,
+  Loader2 as Loader2Icon,
 } from 'lucide-react';
 import { BuildingNotification } from '../types';
 import { FiscalizacaoRecord } from '../types/fiscalizacao';
@@ -35,6 +37,8 @@ interface HeaderProps {
   isSyncing?: boolean;
   isModelsViewActive?: boolean;
   onGoToModels?: () => void;
+  onExportBackup?: () => void;
+  isExportingBackup?: boolean;
 }
 
 function normalizeLocHeader(loc?: string): string {
@@ -102,6 +106,8 @@ export const Header: React.FC<HeaderProps> = ({
   isSyncing = false,
   isModelsViewActive = false,
   onGoToModels,
+  onExportBackup,
+  isExportingBackup = false,
 }) => {
   const [todayLabel, setTodayLabel] = useState(() => getTodayFormattedExtenso());
   const [showAllYears, setShowAllYears] = useState(false);
@@ -246,6 +252,23 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <FileText className="w-3.5 h-3.5" />
               <span>Ir para Modelo</span>
+            </button>
+          )}
+
+          {onExportBackup && (
+            <button
+              type="button"
+              onClick={onExportBackup}
+              disabled={isExportingBackup}
+              title="Exportar backup completo de todos os dados (processos, fiscalizações, minutas e modelos) em JSON"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 bg-slate-800 hover:bg-emerald-700 text-slate-100 border-slate-700 hover:border-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isExportingBackup ? (
+                <Loader2Icon className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>{isExportingBackup ? 'Exportando...' : 'Exportar Backup'}</span>
             </button>
           )}
 
