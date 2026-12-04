@@ -10,6 +10,9 @@ if (process.env.NODE_ENV !== 'production' && !process.env.RENDER && !process.env
 }
 import { initializeApp, cert, applicationDefault, getApps, getApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import pg from 'pg';
+import { createDgstRouter } from './src/server/dgstRoutes.mjs';
+const { Pool } = pg;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -154,7 +157,18 @@ function resolveTargetUid(verifiedRg) {
 }
 
 app.disable('x-powered-by');
-app.use(express.json({ limit: '16kb' }));
+app.use(express.json({ limit: '4mb' }));
+
+// ─── Neon data-layer router ──────────────────────────────────────────────────
+const neonPool = new Pool({
+  connectionString: process.env.BOLETIM_DATABASE_URL || process.env.DATABASE_URL,
+  max: 5,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000,
+  ssl: { rejectUnauthorized: false },
+});
+app.use(createDgstRouter(neonPool));
+// ────────────────────────────────────────────────────────────────────────────
 
 app.get('/healthz', (_req, res) => {
   res.status(200).json({ ok: true });

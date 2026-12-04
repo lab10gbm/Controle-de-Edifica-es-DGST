@@ -18,17 +18,32 @@ import {
 } from './utils/processLinks';
 import { auth, isAuthorizedUser, signOutFirebase } from './firebase';
 import {
+  archiveCompletedMinutas,
+  batchImportFiscalizacoesToFirestore,
   batchImportNotificationsToFirestore,
+  checkIsDiretorAnalise,
+  clearAllFiscalizacoesInFirestore,
   clearYearNotificationsInFirestore,
+  createMinutaAndamento,
+  deleteMinutaAndamento,
+  deleteFiscalizacaoFromFirestore,
   deleteNotificationFromFirestore,
+  deleteTextTemplateFromFirestore,
   ensureUserProfile,
   inferAnoExercicio,
   saveNotificationToFirestore,
+  saveFiscalizacaoToFirestore,
+  saveTextTemplateToFirestore,
+  subscribeToFiscalizacoes,
+  subscribeToMinutasAndamento,
   subscribeToNotificationsForYear,
+  subscribeToTextTemplates,
   subscribeToYearBuckets,
   syncDgstCorrelationToFirestore,
   updateHistoricoAndDetailsInFirestore,
-} from './services/firestoreNotifications';
+  updateMinutaDiretriz,
+  updateMinutaExecucaoEquipe,
+} from './services/neonApi';
 import {
   ShieldCheck,
   Trash2,
@@ -46,27 +61,6 @@ import {
 import { FiscalizacaoRecord } from './types/fiscalizacao';
 import { ProcessTextTemplate } from './types/textTemplate';
 import { MinutaAndamentoItem } from './types/minuta';
-import {
-  batchImportFiscalizacoesToFirestore,
-  clearAllFiscalizacoesInFirestore,
-  deleteFiscalizacaoFromFirestore,
-  saveFiscalizacaoToFirestore,
-  subscribeToFiscalizacoes,
-} from './services/firestoreFiscalizacoes';
-import {
-  deleteTextTemplateFromFirestore,
-  saveTextTemplateToFirestore,
-  subscribeToTextTemplates,
-} from './services/firestoreTextTemplates';
-import {
-  archiveCompletedMinutas,
-  checkIsDiretorAnalise,
-  createMinutaAndamento,
-  deleteMinutaAndamento,
-  subscribeToMinutasAndamento,
-  updateMinutaDiretriz,
-  updateMinutaExecucaoEquipe,
-} from './services/firestoreMinutas';
 
 const PrintReportModal = lazy(() =>
   import('./components/PrintReportModal').then((m) => ({ default: m.PrintReportModal }))
