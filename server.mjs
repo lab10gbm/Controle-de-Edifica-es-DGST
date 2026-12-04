@@ -238,17 +238,7 @@ app.post('/api/auth/bravo-login', async (req, res) => {
     return;
   }
 
-  const { app: adminApp, error: adminError } = getFirebaseAdminApp();
-  if (!adminApp) {
-    res.status(503).json({
-      success: false,
-      error: 'FIREBASE_ADMIN_NOT_CONFIGURED',
-      code: 'FIREBASE_ADMIN_NOT_CONFIGURED',
-      message: adminError || 'Credencial do Firebase Admin não configurada no servidor.',
-    });
-    return;
-  }
-
+  // Firebase Admin é opcional — sem ele o login ainda funciona com sessão própria
   let bravoRes;
   let bravoText = '';
   try {
@@ -324,29 +314,38 @@ app.post('/api/auth/bravo-login', async (req, res) => {
   const isAdmin = Boolean(bravoData.isAdmin);
   const targetUid = resolveTargetUid(verifiedRg);
 
-  try {
-    const customToken = await getAuth(adminApp).createCustomToken(targetUid, {
-      bravoAuth: true,
-      rg: verifiedRg,
-      name: verifiedName,
-      isAdmin,
-    });
-
-    res.status(200).json({
-      success: true,
-      customToken,
-      rg: verifiedRg,
-      name: verifiedName,
-      isAdmin,
-    });
-  } catch {
-    res.status(500).json({
-      success: false,
-      error: 'TOKEN_MINT_FAILED',
-      code: 'TOKEN_MINT_FAILED',
-      message: 'Erro ao gerar token de sessão no Firebase.',
-    });
+  // Tentar emitir Firebase Custom Token (requer FIREBASE_SERVICE_ACCOUNT_JSON)
+  // Se Firebase Admin não estiver configurado, retorna sessão própria sem custom token
+  const { app: adminApp } = getFirebaseAdminApp();
+  if (adminApp) {
+    try {
+      const customToken = await getAuth(adminApp).createCustomToken(targetUid, {
+        bravoAuth: true,
+        rg: verifiedRg,
+        name: verifiedName,
+        isAdmin,
+      });
+      return res.status(200).json({
+        success: true,
+        customToken,
+        uid: targetUid,
+        rg: verifiedRg,
+        name: verifiedName,
+        isAdmin,
+      });
+    } catch {
+      // Firebase Admin falhou — continua para sessão própria
+    }
   }
+
+  // Sessão própria (sem Firebase): retorna uid + dados direto
+  res.status(200).json({
+    success: true,
+    uid: targetUid,
+    rg: verifiedRg,
+    name: verifiedName,
+    isAdmin,
+  });
 });
 
 async function startServer() {

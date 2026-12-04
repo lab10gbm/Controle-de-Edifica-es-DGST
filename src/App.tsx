@@ -1,5 +1,4 @@
 import React, { Suspense, lazy, useCallback, useState, useEffect, useMemo, useRef } from 'react';
-import { onAuthStateChanged, User } from 'firebase/auth';
 import { Unsubscribe } from 'firebase/firestore';
 import { BuildingNotification, FilterState } from './types';
 import { Header } from './components/Header';
@@ -9,6 +8,7 @@ import { RecordModal } from './components/RecordModal';
 import { AuthGate } from './components/AuthGate';
 import { ToastContainer, ToastMessage } from './components/Toast';
 import { LOCALIZACAO_LIST } from './data/initialData';
+import { DgstUser, getStoredSession, signOut as sessionSignOut } from './services/authSession';
 import { exportToCSV, calcularPrazoProcesso, resolveProcessStatusDisplay, formatCpfCnpj, extractProcessoNumero, parseProcessoE27, formatProcesso, formatProcessoNumeroAno, adicionarDiasAData } from './utils/helpers';
 import {
   cleanProcessLinkValue,
@@ -16,7 +16,7 @@ import {
   getRecordYearAndNumber,
   parseProcessLinkRef,
 } from './utils/processLinks';
-import { auth, isAuthorizedUser, signOutFirebase } from './firebase';
+// Firebase Auth removido — autenticação via authSession.ts
 import {
   archiveCompletedMinutas,
   batchImportFiscalizacoesToFirestore,
@@ -130,7 +130,7 @@ const normalizeLocationFilterValue = (loc?: string): string => {
 export default function App() {
   // Auth State
   const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<DgstUser | null>(null);
   const [sessionDisplayLabel, setSessionDisplayLabel] = useState<string | null>(null);
   const [fatalError, setFatalError] = useState<Error | null>(null);
 
@@ -199,93 +199,28 @@ export default function App() {
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }, [fiscalizacoes, currentYear]);
 
-  // Monitor Firebase Authentication
+  // Verificar sessão armazenada na inicialização
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (!firebaseUser) {
-        setUser(null);
-        setSessionDisplayLabel(null);
-        setAuthReady(true);
-        setNotifications([]);
-        setRemoteYears([]);
-        setFiscalizacoes([]);
-        setHasActivatedNotificacoesTab(false);
-        setTextTemplates([]);
-        setHasActivatedModelosTab(false);
-        setMinutasAndamento([]);
-        setIsDiretorAnalise(false);
-        return;
-      }
-
-      if (!isAuthorizedUser(firebaseUser)) {
-        await signOutFirebase().catch(() => {});
-        setUser(null);
-        setSessionDisplayLabel(null);
-        setAuthReady(true);
-        setNotifications([]);
-        setRemoteYears([]);
-        setIsDiretorAnalise(false);
-        return;
-      }
-
-      let bravoClaims: { rg?: string; name?: string; isAdmin?: boolean } | undefined;
-      try {
-        const tokenResult = await firebaseUser.getIdTokenResult();
-        const claims = tokenResult?.claims || {};
-        const isBravoSession = claims.bravoAuth === true && typeof claims.rg === 'string';
-
-        if (firebaseUser.providerData.length === 0 && !isBravoSession) {
-          await signOutFirebase().catch(() => {});
-          setUser(null);
-          setSessionDisplayLabel(null);
-          setAuthReady(true);
-          setNotifications([]);
-          setRemoteYears([]);
-          setIsDiretorAnalise(false);
-          return;
-        }
-
-        if (isBravoSession) {
-          bravoClaims = {
-            rg: String(claims.rg),
-            name: typeof claims.name === 'string' ? claims.name : undefined,
-            isAdmin: Boolean(claims.isAdmin),
-          };
-        }
-      } catch {
-        // fallback para dados básicos do usuário caso a leitura do token falhe momentaneamente
-      }
-
-      const label =
-        firebaseUser.email ||
-        (bravoClaims?.rg
-          ? `${bravoClaims.name ? `${bravoClaims.name} · ` : ''}RG ${bravoClaims.rg}`
-          : firebaseUser.displayName || firebaseUser.uid);
-
-      try {
-        await ensureUserProfile(firebaseUser, bravoClaims);
-      } catch (err) {
-        setUser(firebaseUser);
-        setSessionDisplayLabel(label);
-        setAuthReady(true);
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
-        return;
-      }
-
-      const diretorFlag = await checkIsDiretorAnalise(
-        firebaseUser.uid,
-        firebaseUser.email,
-        firebaseUser.emailVerified,
-        bravoClaims
-      );
-
-      setIsDiretorAnalise(diretorFlag);
-      setUser(firebaseUser);
+    const stored = getStoredSession();
+    if (stored) {
+      const label = stored.rg
+        ? `${stored.displayName ? `${stored.displayName} · ` : ''}RG ${stored.rg}`
+        : stored.email || stored.displayName || stored.uid;
+      setUser(stored);
       setSessionDisplayLabel(label);
-      setAuthReady(true);
-    });
+      setIsDiretorAnalise(stored.isAdmin);
+    }
+    setAuthReady(true);
+  }, []);
 
-    return () => unsubscribe();
+  // Callback chamado pelo AuthGate após login bem-sucedido
+  const handleLogin = useCallback((dgstUser: DgstUser) => {
+    const label = dgstUser.rg
+      ? `${dgstUser.displayName ? `${dgstUser.displayName} · ` : ''}RG ${dgstUser.rg}`
+      : dgstUser.email || dgstUser.displayName || dgstUser.uid;
+    setUser(dgstUser);
+    setSessionDisplayLabel(label);
+    setIsDiretorAnalise(dgstUser.isAdmin);
   }, []);
 
   // Listen to existing year buckets after auth is ready
@@ -1312,7 +1247,15 @@ export default function App() {
 
   const handleSignOut = async () => {
     try {
-      await signOutFirebase();
+      await sessionSignOut();
+      setUser(null);
+      setSessionDisplayLabel(null);
+      setNotifications([]);
+      setRemoteYears([]);
+      setFiscalizacoes([]);
+      setTextTemplates([]);
+      setMinutasAndamento([]);
+      setIsDiretorAnalise(false);
     } catch (err) {
       console.error('Erro ao sair:', err);
     }
@@ -1403,6 +1346,7 @@ export default function App() {
   if (!user) {
     return (
       <AuthGate
+        onLogin={handleLogin}
         onError={(msg) => addToast('warning', 'Autenticação necessária', msg)}
       />
     );
