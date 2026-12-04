@@ -265,13 +265,12 @@ function buildUpdatableNotificationFields(
     ? Math.max(0, Number(record.numero))
     : 0;
 
-  return {
+  const result: Record<string, unknown> = {
     numero: numeroLimpo,
     processo: clampStr(record.processo || '', 64),
     codigoDocumento: clampStr(record.codigoDocumento || 'S/N', 120),
     edificacao: clampStr(record.edificacao || record.requerente || '', 300),
     requerente: clampStr(record.requerente || record.edificacao || '', 300),
-    requerenteCpfCnpj: clampStr(record.requerenteCpfCnpj || '', 32),
     tipoProcesso: clampStr(record.tipoProcesso || '', 120),
     origem: clampStr(record.origem || '', 160),
     status: clampStr(record.status || 'EM ANÁLISE', 120),
@@ -293,6 +292,12 @@ function buildUpdatableNotificationFields(
     historico: sanitizeHistorico(record.historico),
     atualizadoEm: clampStr(record.atualizadoEm || nowISO, 64),
   };
+
+  if (record.requerenteCpfCnpj && String(record.requerenteCpfCnpj).trim().length > 0) {
+    result.requerenteCpfCnpj = clampStr(String(record.requerenteCpfCnpj).trim(), 32);
+  }
+
+  return result;
 }
 
 function fromFirestoreDoc(data: Record<string, any>, docId: string, yearId: string): BuildingNotification {
@@ -380,10 +385,22 @@ export async function ensureUserProfile(
           ? displayName
           : clampStr(existing.displayName || displayName, 160);
 
+      const isGoogleAdmin = nextEmail.toLowerCase() === 'sst10gbm@gmail.com' && user.emailVerified;
+      const resolvedRole =
+        existing.role === 'admin' || existing.role === 'operator'
+          ? existing.role
+          : isGoogleAdmin || bravoClaims?.isAdmin
+            ? 'admin'
+            : 'operator';
+      const hasValidCreatedAt = isFirestoreTimestampLike(existing.createdAt);
+
       if (
         existing.email !== nextEmail ||
         existing.displayName !== nextDisplayName ||
-        (photoURL && existing.photoURL !== photoURL)
+        (photoURL && existing.photoURL !== photoURL) ||
+        existing.uid !== user.uid ||
+        !hasValidCreatedAt ||
+        (existing.role !== 'admin' && existing.role !== 'operator')
       ) {
         const updatePayload: Record<string, unknown> = {
           email: nextEmail,
@@ -391,7 +408,28 @@ export async function ensureUserProfile(
           updatedAt: serverTimestamp(),
         };
         if (photoURL) updatePayload.photoURL = photoURL;
-        await updateDoc(userRef, updatePayload);
+        try {
+          await updateDoc(userRef, updatePayload);
+        } catch (updateErr) {
+          const repairPayload: Record<string, unknown> = {
+            uid: user.uid,
+            email: nextEmail,
+            displayName: nextDisplayName,
+            role: resolvedRole,
+            createdAt: hasValidCreatedAt ? existing.createdAt : serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (photoURL) {
+            repairPayload.photoURL = photoURL;
+          } else if (typeof existing.photoURL === 'string' && existing.photoURL) {
+            repairPayload.photoURL = clampStr(existing.photoURL, 500);
+          }
+          try {
+            await setDoc(userRef, repairPayload);
+          } catch {
+            throw updateErr;
+          }
+        }
       }
     }
   } catch (error) {
@@ -594,16 +632,25 @@ function findNotificationRuleViolations(
     violations.push('invalid:numero');
   }
 
+  const utf8Len = (s: string) => new TextEncoder().encode(s).length;
   const checkStr = (field: string, max: number) => {
     const val = data[field];
-    if (typeof val !== 'string' || val.length > max) violations.push(`invalid:${field}`);
+    if (typeof val !== 'string' || val.length > max) {
+      violations.push(`invalid:${field}`);
+    } else if (utf8Len(val) > max) {
+      violations.push(`utf8:${field}:${utf8Len(val)}>${max}`);
+    }
   };
   checkStr('processo', 64);
   checkStr('codigoDocumento', 120);
   checkStr('edificacao', 300);
   checkStr('requerente', 300);
-  if ('requerenteCpfCnpj' in data && (typeof data.requerenteCpfCnpj !== 'string' || data.requerenteCpfCnpj.length > 32)) {
-    violations.push('invalid:requerenteCpfCnpj');
+  if ('requerenteCpfCnpj' in data) {
+    if (typeof data.requerenteCpfCnpj !== 'string' || data.requerenteCpfCnpj.length > 32) {
+      violations.push('invalid:requerenteCpfCnpj');
+    } else if (utf8Len(data.requerenteCpfCnpj) > 32) {
+      violations.push(`utf8:requerenteCpfCnpj:${utf8Len(data.requerenteCpfCnpj)}>32`);
+    }
   }
   checkStr('tipoProcesso', 120);
   checkStr('origem', 160);
@@ -614,10 +661,10 @@ function findNotificationRuleViolations(
   checkStr('obm', 160);
   checkStr('dataExpedicao', 40);
   checkStr('dataEntrada', 40);
-  if (data.dataValidade !== null && (typeof data.dataValidade !== 'string' || data.dataValidade.length > 40)) {
+  if (data.dataValidade !== null && (typeof data.dataValidade !== 'string' || data.dataValidade.length > 40 || utf8Len(data.dataValidade) > 40)) {
     violations.push('invalid:dataValidade');
   }
-  if (data.dataTramite !== null && (typeof data.dataTramite !== 'string' || data.dataTramite.length > 40)) {
+  if (data.dataTramite !== null && (typeof data.dataTramite !== 'string' || data.dataTramite.length > 40 || utf8Len(data.dataTramite) > 40)) {
     violations.push('invalid:dataTramite');
   }
   if (typeof data.oculto !== 'boolean') violations.push('invalid:oculto');
@@ -637,10 +684,10 @@ function findNotificationRuleViolations(
     for (const k of detKeys) {
       if (!ALLOWED_DETALHES_SST_KEYS.has(k)) violations.push(`invalid:detalhesSST_key:${k}`);
     }
-    if ('situacao' in det && (typeof det.situacao !== 'string' || det.situacao.length > 120)) {
+    if ('situacao' in det && (typeof det.situacao !== 'string' || det.situacao.length > 120 || utf8Len(det.situacao) > 120)) {
       violations.push('invalid:detalhesSST.situacao');
     }
-    if ('dataPronto' in det && (typeof det.dataPronto !== 'string' || det.dataPronto.length > 40)) {
+    if ('dataPronto' in det && (typeof det.dataPronto !== 'string' || det.dataPronto.length > 40 || utf8Len(det.dataPronto) > 40)) {
       violations.push('invalid:detalhesSST.dataPronto');
     }
     if ('listaBilhetes' in det) {
@@ -672,7 +719,7 @@ function findNotificationRuleViolations(
       pontoReferencia: 200,
     };
     for (const [k, max] of Object.entries(endLimits)) {
-      if (k in end && (typeof end[k] !== 'string' || (end[k] as string).length > max)) {
+      if (k in end && (typeof end[k] !== 'string' || (end[k] as string).length > max || utf8Len(end[k] as string) > max)) {
         violations.push(`invalid:endereco.${k}`);
       }
     }
@@ -699,7 +746,7 @@ function findNotificationRuleViolations(
       sindicoTelefone: 40,
     };
     for (const [k, max] of Object.entries(propLimits)) {
-      if (k in prop && (typeof prop[k] !== 'string' || (prop[k] as string).length > max)) {
+      if (k in prop && (typeof prop[k] !== 'string' || (prop[k] as string).length > max || utf8Len(prop[k] as string) > max)) {
         violations.push(`invalid:proprietario.${k}`);
       }
     }
@@ -707,7 +754,7 @@ function findNotificationRuleViolations(
 
   if (!Array.isArray(data.exigencias) || data.exigencias.length > 100) {
     violations.push('invalid:exigencias');
-  } else if (data.exigencias.length > 0 && (typeof data.exigencias[0] !== 'string' || data.exigencias[0].length > 500)) {
+  } else if (data.exigencias.length > 0 && (typeof data.exigencias[0] !== 'string' || data.exigencias[0].length > 500 || utf8Len(data.exigencias[0]) > 500)) {
     violations.push('invalid:exigencias[0]');
   }
 
@@ -747,8 +794,20 @@ async function updateNotificationDocWithRepair(
       throw error;
     }
 
-    let repairStep = 'getDocFromServer';
+    let repairStep = 'refreshToken';
+    let existingDiag = '';
     try {
+      let tokenInfoDiag = 'token=none';
+      if (auth.currentUser) {
+        await auth.currentUser.getIdToken(true).catch(() => undefined);
+        const tokenRes = await auth.currentUser.getIdTokenResult().catch(() => null);
+        if (tokenRes) {
+          const claims = tokenRes.claims || {};
+          tokenInfoDiag = `tokenEmail=${String(claims.email || '')};tokenVerified=${String(claims.email_verified)};provider=${String(tokenRes.signInProvider || '')}`;
+        }
+      }
+
+      repairStep = 'getDocFromServer';
       const snap = await getDocFromServer(targetRef);
       if (!snap.exists()) {
         const missingDocCandidate: Record<string, unknown> = {
@@ -778,11 +837,15 @@ async function updateNotificationDocWithRepair(
       }
 
       const existingData = snap.data() as Record<string, any>;
+      const missingExisting = REQUIRED_NOTIFICATION_KEYS.filter((k) => !(k in existingData));
+      const extraExisting = Object.keys(existingData).filter((k) => !ALLOWED_NOTIFICATION_KEYS.has(k));
+      const hasValidTs = isFirestoreTimestampLike(existingData.createdAt);
+      const detObj = isPlainObject(updatable.detalhesSST) ? updatable.detalhesSST : {};
+      const exigArr = Array.isArray(updatable.exigencias) ? updatable.exigencias : [];
+      const histArr = Array.isArray(updatable.historico) ? updatable.historico : [];
+      const bilArr = Array.isArray(detObj.listaBilhetes) ? detObj.listaBilhetes : [];
+
       const isOwnedDoc = !existingData.ownerUid || existingData.ownerUid === uid;
-      if (!isOwnedDoc) {
-        repairStep = 'ownership_mismatch';
-        throw new Error(`${msg} [repairStep=${repairStep}]`);
-      }
 
       const resolvedCriadoEm = clampStr(
         (typeof existingData.criadoEm === 'string' && existingData.criadoEm) ||
@@ -799,6 +862,56 @@ async function updateNotificationDocWithRepair(
         criadoEm: resolvedCriadoEm,
       };
 
+      const changedKeys = Array.from(
+        new Set([...Object.keys(existingData), ...Object.keys(candidateDoc)])
+      ).filter((k) => {
+        if (k === 'createdAt' || k === 'updatedAt') return false;
+        try {
+          return JSON.stringify(existingData[k]) !== JSON.stringify(candidateDoc[k]);
+        } catch {
+          return true;
+        }
+      });
+
+      const endObj = isPlainObject(updatable.endereco) ? updatable.endereco : {};
+      const propObj = isPlainObject(updatable.proprietario) ? updatable.proprietario : {};
+      const hist0Keys = histArr.length > 0 && isPlainObject(histArr[0]) ? Object.keys(histArr[0]).length : -1;
+      const bil0Keys = bilArr.length > 0 && isPlainObject(bilArr[0]) ? Object.keys(bilArr[0]).length : -1;
+
+      existingDiag = [
+        `idMatch=${existingData.id === docId}`,
+        `ownerMatch=${existingData.ownerUid === uid}`,
+        `yearMatch=${existingData.anoExercicio === yearId}`,
+        `ts=${hasValidTs}`,
+        `tsSec=${hasValidTs ? String((existingData.createdAt as { seconds?: unknown }).seconds ?? '') : 'none'}`,
+        `exUpdatedAt=${isFirestoreTimestampLike(existingData.updatedAt)}`,
+        `authMatch=${auth.currentUser?.uid === uid}:${Boolean(auth.currentUser?.emailVerified)}`,
+        tokenInfoDiag,
+        `exReqCpf=${'requerenteCpfCnpj' in existingData}`,
+        `exStatus=${typeof existingData.status === 'string' ? existingData.status : typeof existingData.status}`,
+        `exCriado=${typeof existingData.criadoEm === 'string' ? existingData.criadoEm.length : typeof existingData.criadoEm}`,
+        `candNum=${typeof updatable.numero}:${String(updatable.numero)}`,
+        `candDocType=${String(updatable.tipoDocumento)}`,
+        `candDet=${Object.keys(detObj).length}(sit=${typeof detObj.situacao === 'string' ? detObj.situacao.length : -1},pr=${typeof detObj.dataPronto === 'string' ? detObj.dataPronto.length : -1},bil0=${bil0Keys})`,
+        `candEnd=${Object.keys(endObj).join(',')}`,
+        `candProp=${Object.keys(propObj).join(',')}`,
+        `candDates=${typeof updatable.dataExpedicao}:${String(updatable.dataExpedicao).length}/${typeof updatable.dataEntrada}:${String(updatable.dataEntrada).length}/${updatable.dataValidade === null ? 'null' : String(updatable.dataValidade).length}/${updatable.dataTramite === null ? 'null' : String(updatable.dataTramite).length}`,
+        `candBil=${bilArr.length}`,
+        `candExig=${exigArr.length}`,
+        `candHist=${histArr.length}(h0=${hist0Keys})`,
+        `candObs=${typeof updatable.observacoes === 'string' ? updatable.observacoes.length : -1}`,
+        changedKeys.length ? `changed=${changedKeys.join(',')}` : '',
+        missingExisting.length ? `missing=${missingExisting.join(',')}` : '',
+        extraExisting.length ? `extra=${extraExisting.join(',')}` : '',
+      ]
+        .filter(Boolean)
+        .join(';');
+
+      if (!isOwnedDoc) {
+        repairStep = 'ownership_mismatch';
+        throw new Error(`${msg} [repairStep=${repairStep}; ${existingDiag}]`);
+      }
+
       const violations = findNotificationRuleViolations(candidateDoc, uid, yearId, docId);
       if (violations.length > 0) {
         console.error('Firestore notification payload rule violations:', {
@@ -806,28 +919,110 @@ async function updateNotificationDocWithRepair(
           yearId,
           violations,
         });
-        throw new Error(`${msg} [violations=${violations.join(',')}]`);
+        throw new Error(`${msg} [violations=${violations.join(',')}; ${existingDiag}]`);
       }
 
-      const preservedCreatedAt = isFirestoreTimestampLike(existingData.createdAt)
+      const preservedCreatedAt = hasValidTs
         ? existingData.createdAt
         : serverTimestamp();
 
       // Atualização atômica in-place: nunca exclui o documento existente antes de gravar,
       // evitando qualquer perda de dados caso uma regra bloqueie ou a rede falhe.
       repairStep = 'setDoc_inplace_repair';
-      await setDoc(targetRef, {
-        ...candidateDoc,
-        createdAt: preservedCreatedAt,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await setDoc(targetRef, {
+          ...candidateDoc,
+          createdAt: preservedCreatedAt,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (setErr) {
+        const setMsg = setErr instanceof Error ? setErr.message : String(setErr);
+        const exViolations = findNotificationRuleViolations(existingData, uid, yearId, docId);
+        let noopUpd = 'skipped';
+        if (typeof existingData.atualizadoEm === 'string' && exViolations.length === 0) {
+          try {
+            await updateDoc(targetRef, {
+              atualizadoEm: existingData.atualizadoEm,
+              updatedAt: serverTimestamp(),
+            });
+            noopUpd = 'ok';
+          } catch (noopErr) {
+            noopUpd = noopErr instanceof Error ? noopErr.message : String(noopErr);
+          }
+        } else if (exViolations.length > 0) {
+          noopUpd = `exViol=${exViolations.join(',')}`;
+        }
+
+        let probeYearUpd = 'skipped';
+        let probeNew = 'skipped';
+        try {
+          await updateDoc(doc(db, 'users', uid, 'years', yearId), {
+            label: `Exercício ${yearId}`,
+            updatedAt: serverTimestamp(),
+          });
+          probeYearUpd = 'ok';
+        } catch (pyErr) {
+          probeYearUpd = pyErr instanceof Error ? pyErr.message : String(pyErr);
+        }
+
+        const probeId = `probe_diag_${Date.now()}`;
+        const probeRef = doc(db, 'users', uid, 'years', yearId, 'notifications', probeId);
+        try {
+          await setDoc(probeRef, {
+            ...candidateDoc,
+            id: probeId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          probeNew = 'create:ok';
+          try {
+            await updateDoc(probeRef, {
+              atualizadoEm: candidateDoc.atualizadoEm,
+              updatedAt: serverTimestamp(),
+            });
+            probeNew += ',update:ok';
+          } catch (puErr) {
+            probeNew += `,update:err=${puErr instanceof Error ? puErr.message : String(puErr)}`;
+            try {
+              const probeSnap = await getDocFromServer(probeRef);
+              const pd = probeSnap.exists() ? (probeSnap.data() as Record<string, unknown>) : null;
+              probeNew += `,snap=${probeSnap.exists()}:${isFirestoreTimestampLike(pd?.createdAt)}`;
+              if (pd && isFirestoreTimestampLike(pd.createdAt)) {
+                await setDoc(probeRef, {
+                  ...candidateDoc,
+                  id: probeId,
+                  createdAt: pd.createdAt,
+                  updatedAt: serverTimestamp(),
+                });
+                probeNew += ',setUpd:ok';
+              }
+            } catch (psErr) {
+              probeNew += `,setUpd:err=${psErr instanceof Error ? psErr.message : String(psErr)}`;
+            }
+          }
+          try {
+            await deleteDoc(probeRef);
+            probeNew += ',del:ok';
+          } catch (pdErr) {
+            probeNew += `,del:err=${pdErr instanceof Error ? pdErr.message : String(pdErr)}`;
+          }
+        } catch (pcErr) {
+          probeNew = `create:err=${pcErr instanceof Error ? pcErr.message : String(pcErr)}`;
+        }
+
+        throw new Error(
+          `${setMsg} [repairStep=${repairStep}; ${existingDiag}; noopUpd=${noopUpd}; probeYear=${probeYearUpd}; probeNew=${probeNew}; initialError=${msg}]`
+        );
+      }
     } catch (repairError) {
       const repairMsg =
         repairError instanceof Error ? repairError.message : String(repairError);
       if (repairMsg.includes('[violations=') || repairMsg.includes('[repairStep=')) {
         throw repairError;
       }
-      throw new Error(`${repairMsg} [repairStep=${repairStep}; initialError=${msg}]`);
+      throw new Error(
+        `${repairMsg} [repairStep=${repairStep}; ${existingDiag}; initialError=${msg}]`
+      );
     }
   }
 }
@@ -922,6 +1117,7 @@ export async function toggleHideNotificationInFirestore(
       msg.includes('No document to update')
     ) {
       try {
+        await auth.currentUser?.getIdToken(true).catch(() => undefined);
         await ensureYearBucket(uid, yearId);
         const updatable = buildUpdatableNotificationFields(
           { ...record, oculto: willHide },
@@ -965,6 +1161,7 @@ export async function updateHistoricoAndDetailsInFirestore(
       msg.includes('No document to update')
     ) {
       try {
+        await auth.currentUser?.getIdToken(true).catch(() => undefined);
         await ensureYearBucket(uid, yearId);
         const updatable = buildUpdatableNotificationFields(
           { ...record, historico: newHistorico },

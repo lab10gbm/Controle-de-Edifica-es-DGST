@@ -1,0 +1,675 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Rede de segurança global (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Primitivas Globais de Identidade, ID e Tipos
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidUserId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_:-]+$');
+    }
+
+    function isValidYearId(yearId) {
+      return yearId is string && yearId.size() == 4 && yearId.matches('^[0-9]{4}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAuthorizedEmail(email) {
+      return email is string
+        && email.lower() in [
+          'sst10gbm@gmail.com',
+          'mrblous@gmail.com',
+          'lab.10gbm@gmail.com'
+        ];
+    }
+
+    function isVerifiedGoogleUser() {
+      return isSignedIn()
+        && request.auth.token.get('email_verified', false) == true
+        && isAuthorizedEmail(request.auth.token.get('email', ''));
+    }
+
+    function isBravoUser() {
+      return isSignedIn()
+        && request.auth.token.get('bravoAuth', false) == true
+        && request.auth.token.get('rg', '') is string
+        && request.auth.token.get('rg', '').size() >= 1
+        && request.auth.token.get('rg', '').size() <= 32;
+    }
+
+    function isVerifiedUser() {
+      return isVerifiedGoogleUser() || isBravoUser();
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return (isVerifiedGoogleUser() && request.auth.token.get('email', '').lower() == 'sst10gbm@gmail.com')
+        || (isBravoUser() && request.auth.token.get('isAdmin', false) == true);
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidDocumentType(val) {
+      return val is string && val.size() >= 3 && val.size() <= 40 && val in [
+        'Notificação',
+        'Auto de Infração',
+        'Notificação Preventiva',
+        'Interdição',
+        'TAC'
+      ];
+    }
+
+    function isValidFiscalizacaoStatus(val) {
+      return val is string && val.size() >= 6 && val.size() <= 60 && val in [
+        'Notificação',
+        '1º Auto de Infração',
+        '2º Auto de Infração',
+        'Auto de Interdição por Inércia',
+        'Auto de Interdição por Perigo iminente',
+        'TAC em Andamento',
+        'Encerrado',
+        'Cancelado'
+      ];
+    }
+
+    // -------------------------------------------------------------------------
+    // Validadores Estritos de Entidades
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && (data.uid == request.auth.uid || isAdmin())
+        && data.uid is string && data.uid.size() <= 128
+        && data.email is string && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() <= 160
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (data.role == 'operator' || (data.role == 'admin' && isAdmin()))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFiscalYearBucket(data, userId, yearId) {
+      return data.keys().hasAll(['year', 'ownerUid', 'label', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['year', 'ownerUid', 'label', 'createdAt', 'updatedAt'])
+        && isValidYearId(data.year)
+        && data.year == yearId
+        && data.ownerUid == userId
+        && (data.ownerUid == request.auth.uid || isAdmin())
+        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && data.label is string && data.label.size() <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEnderecoMap(end) {
+      return end is map
+        && end.keys().hasAll(['logradouro', 'numero', 'bairro', 'municipio'])
+        && end.keys().hasOnly(['logradouro', 'numero', 'complemento', 'bairro', 'municipio', 'cep', 'pontoReferencia'])
+        && end.logradouro is string && end.logradouro.size() <= 240
+        && end.numero is string && end.numero.size() <= 40
+        && (!('complemento' in end) || (end.complemento is string && end.complemento.size() <= 120))
+        && end.bairro is string && end.bairro.size() <= 120
+        && end.municipio is string && end.municipio.size() <= 120
+        && (!('cep' in end) || (end.cep is string && end.cep.size() <= 20))
+        && (!('pontoReferencia' in end) || (end.pontoReferencia is string && end.pontoReferencia.size() <= 200));
+    }
+
+    function isValidProprietarioMap(prop) {
+      return prop is map
+        && prop.keys().hasAll(['nomeOuRazaoSocial', 'cpfOuCnpj', 'telefone', 'email'])
+        && prop.keys().hasOnly([
+          'nomeOuRazaoSocial', 'cpfOuCnpj', 'telefone', 'email',
+          'tipoVinculo', 'sindicoNome', 'sindicoCpf', 'sindicoTelefone'
+        ])
+        && prop.nomeOuRazaoSocial is string && prop.nomeOuRazaoSocial.size() <= 300
+        && prop.cpfOuCnpj is string && prop.cpfOuCnpj.size() <= 32
+        && prop.telefone is string && prop.telefone.size() <= 40
+        && prop.email is string && prop.email.size() <= 200
+        && (!('tipoVinculo' in prop) || (prop.tipoVinculo is string && prop.tipoVinculo.size() <= 60))
+        && (!('sindicoNome' in prop) || (prop.sindicoNome is string && prop.sindicoNome.size() <= 300))
+        && (!('sindicoCpf' in prop) || (prop.sindicoCpf is string && prop.sindicoCpf.size() <= 32))
+        && (!('sindicoTelefone' in prop) || (prop.sindicoTelefone is string && prop.sindicoTelefone.size() <= 40));
+    }
+
+    function isValidDetalhesSSTMap(det) {
+      return det is map
+        && det.keys().size() <= 34
+        && det.keys().hasOnly([
+          'codigo', 'dataBase', 'entradaSST', 'entradaOBM', 'diasEntrada',
+          'processoAntigo', 'numDocAntigo', 'envioDirDivisao', 'diasEnvioDivisao',
+          'situacao', 'bilhetes', 'diasBilhetes', 'aoDiretor', 'dataAoDiretor',
+          'diasAoDiretor', 'grafico', 'docGerado', 'situacaoDocGerado',
+          'previsaoPronto', 'diasPrevisao', 'dataPronto', 'processoSeguinte',
+          'dataEntregue', 'diasEntrega', 'diasEmAtraso', 'diasNaSST', 'noGeral',
+          'localizacao', 'dataBilhete', 'diasBilhete', 'outrosBilhetes',
+          'ultimoBilhete', 'diasUltimoBilhete', 'listaBilhetes'
+        ])
+        && (!('situacao' in det) || (det.situacao is string && det.situacao.size() <= 120))
+        && (!('dataPronto' in det) || (det.dataPronto is string && det.dataPronto.size() <= 40))
+        && (!('listaBilhetes' in det) || (
+          det.listaBilhetes is list
+          && det.listaBilhetes.size() <= 50
+          && (det.listaBilhetes.size() == 0 || det.listaBilhetes[0] is map)
+        ));
+    }
+
+    function isValidNotification(data, userId, yearId, notificationId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'anoExercicio', 'numero', 'processo', 'codigoDocumento',
+          'edificacao', 'requerente', 'tipoProcesso', 'origem', 'status', 'tipoDocumento',
+          'obm', 'dataExpedicao', 'dataEntrada', 'dataValidade', 'dataTramite', 'oculto',
+          'detalhesSST', 'endereco', 'proprietario', 'fiscalResponsavel', 'matriculaFiscal',
+          'processoAdministrativo', 'exigencias', 'observacoes', 'historico',
+          'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'anoExercicio', 'numero', 'processo', 'codigoDocumento',
+          'edificacao', 'requerente', 'requerenteCpfCnpj', 'tipoProcesso', 'origem', 'status', 'tipoDocumento',
+          'obm', 'dataExpedicao', 'dataEntrada', 'dataValidade', 'dataTramite', 'oculto',
+          'detalhesSST', 'endereco', 'proprietario', 'fiscalResponsavel', 'matriculaFiscal',
+          'processoAdministrativo', 'exigencias', 'observacoes', 'historico',
+          'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.id == notificationId
+        && data.ownerUid == userId
+        && (data.ownerUid == request.auth.uid || isAdmin())
+        && isValidYearId(data.anoExercicio)
+        && data.anoExercicio == yearId
+        && data.numero is number && data.numero >= 0
+        && data.processo is string && data.processo.size() <= 64
+        && data.codigoDocumento is string && data.codigoDocumento.size() <= 120
+        && data.edificacao is string && data.edificacao.size() <= 300
+        && data.requerente is string && data.requerente.size() <= 300
+        && (!('requerenteCpfCnpj' in data) || (data.requerenteCpfCnpj is string && data.requerenteCpfCnpj.size() <= 32))
+        && data.tipoProcesso is string && data.tipoProcesso.size() <= 120
+        && data.origem is string && data.origem.size() <= 160
+        && data.status is string && data.status.size() <= 120
+        && isValidDocumentType(data.tipoDocumento)
+        && data.obm is string && data.obm.size() <= 160
+        && data.dataExpedicao is string && data.dataExpedicao.size() <= 40
+        && data.dataEntrada is string && data.dataEntrada.size() <= 40
+        && (data.dataValidade == null || (data.dataValidade is string && data.dataValidade.size() <= 40))
+        && (data.dataTramite == null || (data.dataTramite is string && data.dataTramite.size() <= 40))
+        && data.oculto is bool
+        && isValidDetalhesSSTMap(data.detalhesSST)
+        && isValidEnderecoMap(data.endereco)
+        && isValidProprietarioMap(data.proprietario)
+        && data.fiscalResponsavel is string && data.fiscalResponsavel.size() <= 160
+        && data.matriculaFiscal is string && data.matriculaFiscal.size() <= 60
+        && data.processoAdministrativo is string && data.processoAdministrativo.size() <= 120
+        && data.exigencias is list
+        && data.exigencias.size() <= 100
+        && (data.exigencias.size() == 0 || (data.exigencias[0] is string && data.exigencias[0].size() <= 500))
+        && data.observacoes is string && data.observacoes.size() <= 4000
+        && data.historico is list
+        && data.historico.size() <= 150
+        && (data.historico.size() == 0 || data.historico[0] is map)
+        && data.criadoEm is string && data.criadoEm.size() <= 64
+        && data.atualizadoEm is string && data.atualizadoEm.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFiscalizacao(data, userId, fiscalizacaoId) {
+      return data.keys().size() == 24
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'codigo', 'edificacao', 'documentoCpfCnpj',
+          'enderecoCompleto', 'municipio', 'processoVinculado', 'status',
+          'dataExpedicao', 'dataValidade', 'anoExpedicao', 'rgFiscal',
+          'fiscalResponsavel', 'orgaoPrincipal', 'ultimoNumeroAto',
+          'historicoAtos', 'historicoTexto', 'redacao', 'observacoes',
+          'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.id == fiscalizacaoId
+        && data.ownerUid == userId
+        && (data.ownerUid == request.auth.uid || isAdmin())
+        && data.codigo is number && data.codigo >= 0
+        && data.edificacao is string && data.edificacao.size() <= 300
+        && data.documentoCpfCnpj is string && data.documentoCpfCnpj.size() <= 40
+        && data.enderecoCompleto is string && data.enderecoCompleto.size() <= 400
+        && data.municipio is string && data.municipio.size() <= 120
+        && data.processoVinculado is string && data.processoVinculado.size() <= 120
+        && isValidFiscalizacaoStatus(data.status)
+        && data.dataExpedicao is string && data.dataExpedicao.size() <= 40
+        && data.dataValidade is string && data.dataValidade.size() <= 40
+        && data.anoExpedicao is string && data.anoExpedicao.size() <= 4
+        && data.rgFiscal is string && data.rgFiscal.size() <= 40
+        && data.fiscalResponsavel is string && data.fiscalResponsavel.size() <= 160
+        && data.orgaoPrincipal is string && data.orgaoPrincipal.size() <= 40
+        && data.ultimoNumeroAto is string && data.ultimoNumeroAto.size() <= 40
+        && data.historicoAtos is list
+        && data.historicoAtos.size() <= 50
+        && (data.historicoAtos.size() == 0 || data.historicoAtos[0] is map)
+        && data.historicoTexto is string && data.historicoTexto.size() <= 2000
+        && data.redacao is string && data.redacao.size() <= 4000
+        && data.observacoes is string && data.observacoes.size() <= 2000
+        && data.criadoEm is string && data.criadoEm.size() <= 64
+        && data.atualizadoEm is string && data.atualizadoEm.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTextTemplateCategory(val) {
+      return val is string && val.size() >= 2 && val.size() <= 24 && val in [
+        'LE',
+        'CAA',
+        'NOTIFICACAO',
+        'DESPACHO',
+        'OUTRO'
+      ];
+    }
+
+    function isValidTextTemplate(data, userId, templateId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'titulo', 'subtitulo', 'categoria',
+          'instrucaoImportante', 'conteudo', 'isPadrao', 'ordem',
+          'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'titulo', 'subtitulo', 'categoria',
+          'instrucaoImportante', 'conteudo', 'isPadrao', 'ordem',
+          'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.id == templateId
+        && data.ownerUid == userId
+        && (data.ownerUid == request.auth.uid || isAdmin())
+        && data.titulo is string && data.titulo.size() >= 1 && data.titulo.size() <= 200
+        && data.subtitulo is string && data.subtitulo.size() <= 200
+        && isValidTextTemplateCategory(data.categoria)
+        && data.instrucaoImportante is string && data.instrucaoImportante.size() <= 1000
+        && data.conteudo is string && data.conteudo.size() >= 1 && data.conteudo.size() <= 12000
+        && data.isPadrao is bool
+        && data.ordem is number && data.ordem >= 0 && data.ordem <= 10000
+        && data.criadoEm is string && data.criadoEm.size() <= 64
+        && data.atualizadoEm is string && data.atualizadoEm.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMinutaAcao(val) {
+      return val is string && val.size() >= 2 && val.size() <= 20 && val in [
+        'BILHETE',
+        'OK',
+        'VERIFIQUE'
+      ];
+    }
+
+    function isValidMinutaStatus(val) {
+      return val is string && val.size() >= 6 && val.size() <= 20 && val in [
+        'PENDENTE',
+        'PRONTO'
+      ];
+    }
+
+    function isValidMinutaAndamento(data, minutaId) {
+      return data.keys().hasAll([
+          'id', 'scope', 'ownerUid', 'autorNome', 'processoId', 'processoNumero',
+          'anoExercicio', 'edificacao', 'tipoAcao', 'instrucao', 'statusExecucao',
+          'concluidoPor', 'concluidoPorUid', 'concluidoEm', 'observacaoEquipe',
+          'arquivado', 'ordem', 'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'scope', 'ownerUid', 'autorNome', 'processoId', 'processoNumero',
+          'anoExercicio', 'edificacao', 'tipoAcao', 'instrucao', 'statusExecucao',
+          'concluidoPor', 'concluidoPorUid', 'concluidoEm', 'observacaoEquipe',
+          'arquivado', 'ordem', 'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.id == minutaId
+        && data.scope == 'sst_10gbm'
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.autorNome is string && data.autorNome.size() >= 1 && data.autorNome.size() <= 160
+        && data.processoId is string && data.processoId.size() <= 128
+        && data.processoNumero is string && data.processoNumero.size() >= 1 && data.processoNumero.size() <= 64
+        && data.anoExercicio is string && data.anoExercicio.size() <= 4
+        && data.edificacao is string && data.edificacao.size() <= 300
+        && isValidMinutaAcao(data.tipoAcao)
+        && data.instrucao is string && data.instrucao.size() <= 4000
+        && isValidMinutaStatus(data.statusExecucao)
+        && data.concluidoPor is string && data.concluidoPor.size() <= 160
+        && data.concluidoPorUid is string && data.concluidoPorUid.size() <= 128
+        && data.concluidoEm is string && data.concluidoEm.size() <= 64
+        && data.observacaoEquipe is string && data.observacaoEquipe.size() <= 1000
+        && data.arquivado is bool
+        && data.ordem is number && data.ordem >= 0 && data.ordem <= 1000000
+        && data.criadoEm is string && data.criadoEm.size() <= 64
+        && data.atualizadoEm is string && data.atualizadoEm.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Documento de verificação de conectividade inicial (somente leitura pontual)
+    // -------------------------------------------------------------------------
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Coleção de Administradores (somente leitura pelo próprio admin)
+    // -------------------------------------------------------------------------
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isVerifiedUser() && request.auth.uid == adminId;
+      allow list, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Mural Compartilhado: Minuta de Andamento (Diretor de Análise <-> Equipe)
+    // -------------------------------------------------------------------------
+    match /minutasAndamento/{minutaId} {
+      allow get: if isValidId(minutaId) && isVerifiedUser() && resource.data.scope == 'sst_10gbm';
+      allow list: if isVerifiedUser() && resource.data.scope == 'sst_10gbm';
+
+      allow create: if isValidId(minutaId)
+        && isAdmin()
+        && isValidMinutaAndamento(incoming(), minutaId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          || existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        );
+
+      allow update: if isValidId(minutaId)
+        && isVerifiedUser()
+        && isValidMinutaAndamento(incoming(), minutaId)
+        && incoming().id == existing().id
+        && incoming().scope == existing().scope
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().autorNome == existing().autorNome
+        && incoming().criadoEm == existing().criadoEm
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'processoId', 'processoNumero', 'anoExercicio', 'edificacao',
+              'tipoAcao', 'instrucao', 'statusExecucao', 'concluidoPor',
+              'concluidoPorUid', 'concluidoEm', 'observacaoEquipe',
+              'arquivado', 'ordem', 'atualizadoEm', 'updatedAt'
+            ])
+          )
+          || (
+            existing().arquivado == false
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'statusExecucao', 'concluidoPor', 'concluidoPorUid',
+              'concluidoEm', 'observacaoEquipe', 'atualizadoEm', 'updatedAt'
+            ])
+            && (
+              (incoming().statusExecucao == 'PRONTO' && incoming().concluidoPorUid == request.auth.uid)
+              || (incoming().statusExecucao == 'PENDENTE' && incoming().concluidoPorUid == '')
+            )
+          )
+        );
+
+      allow delete: if isValidId(minutaId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Perfis de Usuário e Base Anual SST
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidUserId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isVerifiedUser() && resource.data.uid == request.auth.uid;
+
+      allow create: if isValidUserId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidUserId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && (
+          (('createdAt' in existing()) && (existing().createdAt is timestamp) && incoming().createdAt == existing().createdAt)
+          || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
+        )
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+
+      // Módulo de Notificações / Fiscalização (DGST - 10º GBM)
+      match /fiscalizacoes/{fiscalizacaoId} {
+        allow get: if isValidUserId(userId) && isValidId(fiscalizacaoId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) && resource.data.ownerUid == request.auth.uid;
+
+        allow create: if isValidUserId(userId)
+          && isValidId(fiscalizacaoId)
+          && (isOwner(userId) || isAdmin())
+          && isValidFiscalizacao(incoming(), userId, fiscalizacaoId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            exists(/databases/$(database)/documents/users/$(userId))
+            || existsAfter(/databases/$(database)/documents/users/$(userId))
+          );
+
+        allow update: if isValidUserId(userId)
+          && isValidId(fiscalizacaoId)
+          && isValidFiscalizacao(incoming(), userId, fiscalizacaoId)
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              isOwner(userId)
+              && existing().status != 'Encerrado'
+              && existing().status != 'Cancelado'
+              && (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'historicoAtos', 'historicoTexto', 'orgaoPrincipal',
+                  'ultimoNumeroAto', 'observacoes', 'atualizadoEm', 'updatedAt'
+                ])
+                || incoming().diff(existing()).affectedKeys().hasOnly([
+                  'codigo', 'edificacao', 'documentoCpfCnpj', 'enderecoCompleto',
+                  'municipio', 'processoVinculado', 'status', 'dataExpedicao',
+                  'dataValidade', 'anoExpedicao', 'rgFiscal', 'fiscalResponsavel',
+                  'orgaoPrincipal', 'ultimoNumeroAto', 'historicoAtos', 'historicoTexto',
+                  'redacao', 'observacoes', 'atualizadoEm', 'updatedAt'
+                ])
+              )
+            )
+          );
+
+        allow delete: if isValidUserId(userId)
+          && isValidId(fiscalizacaoId)
+          && (isOwner(userId) || isAdmin());
+      }
+
+      // Contêiner de Exercício Anual (ex: 2026, 2027)
+      match /years/{yearId} {
+        allow get: if isValidUserId(userId) && isValidYearId(yearId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) && resource.data.ownerUid == request.auth.uid;
+
+        allow create: if isValidUserId(userId)
+          && isValidYearId(yearId)
+          && (isOwner(userId) || isAdmin())
+          && isValidFiscalYearBucket(incoming(), userId, yearId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            exists(/databases/$(database)/documents/users/$(userId))
+            || existsAfter(/databases/$(database)/documents/users/$(userId))
+          );
+
+        allow update: if isValidUserId(userId)
+          && isValidYearId(yearId)
+          && isValidFiscalYearBucket(incoming(), userId, yearId)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().year == existing().year
+          && (
+            (('createdAt' in existing()) && (existing().createdAt is timestamp) && incoming().createdAt == existing().createdAt)
+            || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
+          )
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'updatedAt']))
+          );
+
+        allow delete: if isValidUserId(userId) && isValidYearId(yearId) && (isOwner(userId) || isAdmin());
+
+        // Notificações e Processos SST do Exercício
+        match /notifications/{notificationId} {
+          allow get: if isValidUserId(userId) && isValidYearId(yearId) && isValidId(notificationId)
+            && (isOwner(userId) || isAdmin());
+          allow list: if isOwner(userId) && resource.data.ownerUid == request.auth.uid;
+
+          allow create: if isValidUserId(userId)
+            && isValidYearId(yearId)
+            && isValidId(notificationId)
+            && (isOwner(userId) || isAdmin())
+            && isValidNotification(incoming(), userId, yearId, notificationId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && (
+              exists(/databases/$(database)/documents/users/$(userId)/years/$(yearId))
+              || existsAfter(/databases/$(database)/documents/users/$(userId)/years/$(yearId))
+            );
+
+          allow update: if isValidUserId(userId)
+            && isValidYearId(yearId)
+            && isValidId(notificationId)
+            && isValidNotification(incoming(), userId, yearId, notificationId)
+            && (!('id' in existing()) || !(existing().id is string) || existing().id != notificationId || incoming().id == existing().id)
+            && (!('ownerUid' in existing()) || !(existing().ownerUid is string) || existing().ownerUid == '' || incoming().ownerUid == existing().ownerUid)
+            && (!('anoExercicio' in existing()) || !(existing().anoExercicio is string) || existing().anoExercicio != yearId || incoming().anoExercicio == existing().anoExercicio)
+            && (
+              (('createdAt' in existing()) && (existing().createdAt is timestamp) && incoming().createdAt == existing().createdAt)
+              || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
+            )
+            && incoming().updatedAt == request.time
+            && (
+              isAdmin()
+              || (
+                isOwner(userId)
+                && (!('status' in existing()) || existing().status != 'Encerrado')
+                && (
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'numero', 'processo', 'codigoDocumento', 'edificacao', 'requerente',
+                    'requerenteCpfCnpj', 'tipoProcesso', 'origem', 'status', 'tipoDocumento', 'obm',
+                    'dataExpedicao', 'dataEntrada', 'dataValidade', 'dataTramite',
+                    'oculto', 'detalhesSST', 'endereco', 'proprietario',
+                    'fiscalResponsavel', 'matriculaFiscal', 'processoAdministrativo',
+                    'exigencias', 'observacoes', 'historico', 'atualizadoEm', 'updatedAt'
+                  ])
+                  || (
+                    (
+                      !('id' in existing())
+                      || !(existing().id is string)
+                      || existing().id != notificationId
+                      || !('ownerUid' in existing())
+                      || !(existing().ownerUid is string)
+                      || existing().ownerUid == ''
+                      || !('anoExercicio' in existing())
+                      || !(existing().anoExercicio is string)
+                      || existing().anoExercicio != yearId
+                      || !('criadoEm' in existing())
+                      || !('createdAt' in existing())
+                      || !(existing().createdAt is timestamp)
+                      || !existing().keys().hasOnly([
+                        'id', 'ownerUid', 'anoExercicio', 'numero', 'processo', 'codigoDocumento',
+                        'edificacao', 'requerente', 'requerenteCpfCnpj', 'tipoProcesso', 'origem', 'status', 'tipoDocumento',
+                        'obm', 'dataExpedicao', 'dataEntrada', 'dataValidade', 'dataTramite', 'oculto',
+                        'detalhesSST', 'endereco', 'proprietario', 'fiscalResponsavel', 'matriculaFiscal',
+                        'processoAdministrativo', 'exigencias', 'observacoes', 'historico',
+                        'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+                      ])
+                    )
+                    && (!('criadoEm' in existing()) || !(existing().criadoEm is string) || existing().criadoEm == '' || incoming().criadoEm == existing().criadoEm)
+                  )
+                )
+              )
+            );
+
+          allow delete: if isValidUserId(userId)
+            && isValidYearId(yearId)
+            && isValidId(notificationId)
+            && (isOwner(userId) || isAdmin());
+        }
+      }
+
+      // Modelos de Textos Padronizados para Processos (LE, CAA e personalizados)
+      match /textTemplates/{templateId} {
+        allow get: if isValidUserId(userId) && isValidId(templateId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) && resource.data.ownerUid == request.auth.uid;
+
+        allow create: if isValidUserId(userId)
+          && isValidId(templateId)
+          && (isOwner(userId) || isAdmin())
+          && isValidTextTemplate(incoming(), userId, templateId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            exists(/databases/$(database)/documents/users/$(userId))
+            || existsAfter(/databases/$(database)/documents/users/$(userId))
+          );
+
+        allow update: if isValidUserId(userId)
+          && isValidId(templateId)
+          && isValidTextTemplate(incoming(), userId, templateId)
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && (
+            (('createdAt' in existing()) && (existing().createdAt is timestamp) && incoming().createdAt == existing().createdAt)
+            || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
+          )
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              isOwner(userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'titulo', 'subtitulo', 'categoria', 'instrucaoImportante',
+                'conteudo', 'isPadrao', 'ordem', 'atualizadoEm', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isValidUserId(userId)
+          && isValidId(templateId)
+          && (isOwner(userId) || isAdmin());
+      }
+    }
+  }
+}

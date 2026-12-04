@@ -40,8 +40,12 @@ import {
   Layers,
   FileWarning,
   ArrowLeftRight,
+  FileText,
+  ClipboardList,
 } from 'lucide-react';
 import { FiscalizacaoRecord } from './types/fiscalizacao';
+import { ProcessTextTemplate } from './types/textTemplate';
+import { MinutaAndamentoItem } from './types/minuta';
 import {
   batchImportFiscalizacoesToFirestore,
   clearAllFiscalizacoesInFirestore,
@@ -49,6 +53,20 @@ import {
   saveFiscalizacaoToFirestore,
   subscribeToFiscalizacoes,
 } from './services/firestoreFiscalizacoes';
+import {
+  deleteTextTemplateFromFirestore,
+  saveTextTemplateToFirestore,
+  subscribeToTextTemplates,
+} from './services/firestoreTextTemplates';
+import {
+  archiveCompletedMinutas,
+  checkIsDiretorAnalise,
+  createMinutaAndamento,
+  deleteMinutaAndamento,
+  subscribeToMinutasAndamento,
+  updateMinutaDiretriz,
+  updateMinutaExecucaoEquipe,
+} from './services/firestoreMinutas';
 
 const PrintReportModal = lazy(() =>
   import('./components/PrintReportModal').then((m) => ({ default: m.PrintReportModal }))
@@ -72,6 +90,16 @@ const FiscalizacoesWorkspace = lazy(() =>
 const FiscalizacaoStatisticalDashboard = lazy(() =>
   import('./components/fiscalizacao/FiscalizacaoStatisticalDashboard').then((m) => ({
     default: m.FiscalizacaoStatisticalDashboard,
+  }))
+);
+const TextModelsWorkspace = lazy(() =>
+  import('./components/TextModelsWorkspace').then((m) => ({
+    default: m.TextModelsWorkspace,
+  }))
+);
+const MinutaAndamentoWorkspace = lazy(() =>
+  import('./components/MinutaAndamentoWorkspace').then((m) => ({
+    default: m.MinutaAndamentoWorkspace,
   }))
 );
 
@@ -131,6 +159,16 @@ export default function App() {
   const [isFiscalizacoesLoading, setIsFiscalizacoesLoading] = useState<boolean>(false);
   const [hasActivatedNotificacoesTab, setHasActivatedNotificacoesTab] = useState<boolean>(false);
 
+  // Modelos de Textos State
+  const [textTemplates, setTextTemplates] = useState<ProcessTextTemplate[]>([]);
+  const [isTextTemplatesLoading, setIsTextTemplatesLoading] = useState<boolean>(false);
+  const [hasActivatedModelosTab, setHasActivatedModelosTab] = useState<boolean>(false);
+
+  // Minuta de Andamento State (Mural compartilhado Diretor de Análise <-> Equipe)
+  const [minutasAndamento, setMinutasAndamento] = useState<MinutaAndamentoItem[]>([]);
+  const [isMinutasLoading, setIsMinutasLoading] = useState<boolean>(false);
+  const [isDiretorAnalise, setIsDiretorAnalise] = useState<boolean>(false);
+
   // Legacy localStorage detection for one-click cloud migration
   const [legacyLocalRecords, setLegacyLocalRecords] = useState<BuildingNotification[]>(() => {
     try {
@@ -178,6 +216,10 @@ export default function App() {
         setRemoteYears([]);
         setFiscalizacoes([]);
         setHasActivatedNotificacoesTab(false);
+        setTextTemplates([]);
+        setHasActivatedModelosTab(false);
+        setMinutasAndamento([]);
+        setIsDiretorAnalise(false);
         return;
       }
 
@@ -188,6 +230,7 @@ export default function App() {
         setAuthReady(true);
         setNotifications([]);
         setRemoteYears([]);
+        setIsDiretorAnalise(false);
         return;
       }
 
@@ -204,6 +247,7 @@ export default function App() {
           setAuthReady(true);
           setNotifications([]);
           setRemoteYears([]);
+          setIsDiretorAnalise(false);
           return;
         }
 
@@ -224,15 +268,27 @@ export default function App() {
           ? `${bravoClaims.name ? `${bravoClaims.name} · ` : ''}RG ${bravoClaims.rg}`
           : firebaseUser.displayName || firebaseUser.uid);
 
-      setUser(firebaseUser);
-      setSessionDisplayLabel(label);
-      setAuthReady(true);
-
       try {
         await ensureUserProfile(firebaseUser, bravoClaims);
       } catch (err) {
+        setUser(firebaseUser);
+        setSessionDisplayLabel(label);
+        setAuthReady(true);
         setFatalError(err instanceof Error ? err : new Error(String(err)));
+        return;
       }
+
+      const diretorFlag = await checkIsDiretorAnalise(
+        firebaseUser.uid,
+        firebaseUser.email,
+        firebaseUser.emailVerified,
+        bravoClaims
+      );
+
+      setIsDiretorAnalise(diretorFlag);
+      setUser(firebaseUser);
+      setSessionDisplayLabel(label);
+      setAuthReady(true);
     });
 
     return () => unsubscribe();
@@ -304,12 +360,20 @@ export default function App() {
     const normLoc = (s?: string) =>
       (s || '').trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\s+/g, ' ');
 
+    let alreadyFixed64442 = false;
+    try {
+      alreadyFixed64442 = localStorage.getItem('cbmerj_sst_open42_64442_fixed') === '1';
+    } catch {
+      alreadyFixed64442 = false;
+    }
+
     const rec64442 = notifications.find(
       (n) => n.numero === 64442 || extractProcessoNumero(n.processo) === 64442
     );
     const loc64442 = normLoc(rec64442?.detalhesSST?.localizacao);
     const needsFix64442 = Boolean(
-      rec64442 &&
+      !alreadyFixed64442 &&
+        rec64442 &&
         !rec64442.detalhesSST?.dataPronto &&
         ['PASTA INTERNET', 'INTERNET', 'PRANCHETA'].includes(loc64442)
     );
@@ -362,6 +426,11 @@ export default function App() {
           };
           const yr64442 = inferAnoExercicio(rec64442, '2026');
           await saveNotificationToFirestore(user.uid, updated64442, true, yr64442, yr64442);
+          try {
+            localStorage.setItem('cbmerj_sst_open42_64442_fixed', '1');
+          } catch {
+            // ignore
+          }
           appliedActions.push('64442/2026 movido para DIR. DIVISÃO');
         }
 
@@ -442,7 +511,12 @@ export default function App() {
           );
         }
       } catch (err) {
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
+        console.error('Falha não-bloqueante ao aplicar ajustes iniciais no Firestore:', err);
+        addToast(
+          'warning',
+          'Ajuste automático pendente',
+          'Não foi possível gravar o ajuste automático inicial. Você pode continuar usando o sistema normalmente.'
+        );
       }
     })();
   }, [authReady, user, isSyncing, notifications, selectedYear]);
@@ -492,7 +566,12 @@ export default function App() {
           );
         }
       } catch (err) {
-        setFatalError(err instanceof Error ? err : new Error(String(err)));
+        console.error('Falha não-bloqueante ao sincronizar vínculos entre processos:', err);
+        addToast(
+          'warning',
+          'Vínculos automáticos pendentes',
+          'Alguns vínculos automáticos entre processos não puderam ser atualizados agora, mas seus dados estão preservados.'
+        );
       }
     })();
   }, [authReady, user, isSyncing, notifications, selectedYear]);
@@ -513,8 +592,10 @@ export default function App() {
 
   const [filters, setFilters] = useState<FilterState>(defaultFilters);
 
-  // Active Workspace View ('listagem' | 'relatorios' | 'notificacoes')
-  const [activeView, setActiveView] = useState<'listagem' | 'relatorios' | 'notificacoes'>('listagem');
+  // Active Workspace View ('listagem' | 'relatorios' | 'notificacoes' | 'modelos' | 'minuta')
+  const [activeView, setActiveView] = useState<
+    'listagem' | 'relatorios' | 'notificacoes' | 'modelos' | 'minuta'
+  >('listagem');
   const [reportModality, setReportModality] = useState<'processos' | 'fiscalizacao'>('processos');
 
   // Assinatura global em tempo real de Fiscalizações / Notificações (com cache persistente local no Firestore)
@@ -541,6 +622,49 @@ export default function App() {
       unsub?.();
     };
   }, [authReady, user, hasActivatedNotificacoesTab]);
+
+  // Assinatura sob demanda dos Modelos de Textos salvos no Firestore
+  useEffect(() => {
+    if (!authReady || !user || !hasActivatedModelosTab) return;
+    setIsTextTemplatesLoading(true);
+    let unsub: Unsubscribe | undefined;
+    try {
+      unsub = subscribeToTextTemplates(user.uid, (items) => {
+        setTextTemplates(items);
+        setIsTextTemplatesLoading(false);
+      });
+    } catch (err) {
+      setIsTextTemplatesLoading(false);
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    }
+    return () => {
+      unsub?.();
+    };
+  }, [authReady, user, hasActivatedModelosTab]);
+
+  // Assinatura em tempo real do mural compartilhado "Minuta de Andamento"
+  useEffect(() => {
+    if (!authReady || !user) return;
+    setIsMinutasLoading(true);
+    let unsub: Unsubscribe | undefined;
+    try {
+      unsub = subscribeToMinutasAndamento((items) => {
+        setMinutasAndamento(items);
+        setIsMinutasLoading(false);
+      });
+    } catch (err) {
+      setIsMinutasLoading(false);
+      console.error('Falha ao assinar Minuta de Andamento:', err);
+    }
+    return () => {
+      unsub?.();
+    };
+  }, [authReady, user]);
+
+  const minutasPendentesCount = useMemo(
+    () => minutasAndamento.filter((m) => !m.arquivado && m.statusExecucao === 'PENDENTE').length,
+    [minutasAndamento]
+  );
 
   // Modals & Print State
   const [isRecordModalOpen, setIsRecordModalOpen] = useState(false);
@@ -1248,7 +1372,15 @@ export default function App() {
                 : `Filtrando fiscalizações pelo exercício ${fiscalizacaoYear} (numeração sequencial 1/${fiscalizacaoYear} do mais antigo ao mais atual).`
               : undefined
           }
-          isSyncing={isSyncing || isFiscalizacoesLoading}
+          isSyncing={
+            isSyncing || isFiscalizacoesLoading || isTextTemplatesLoading || isMinutasLoading
+          }
+          isModelsViewActive={activeView === 'modelos'}
+          onGoToModels={() => {
+            setHasActivatedModelosTab(true);
+            setActiveView('modelos');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
         />
       </div>
 
@@ -1301,6 +1433,44 @@ export default function App() {
                   }`}
                 >
                   {fiscalizacoes.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setHasActivatedModelosTab(true);
+                setActiveView('modelos');
+              }}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeView === 'modelos'
+                  ? 'bg-slate-900 text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              }`}
+            >
+              <FileText className="w-4 h-4" />
+              <span>Modelos de Textos</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('minuta')}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeView === 'minuta'
+                  ? 'bg-red-700 text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              }`}
+            >
+              <ClipboardList className="w-4 h-4" />
+              <span>Minuta de Andamento</span>
+              {minutasPendentesCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded tabular-nums ${
+                    activeView === 'minuta'
+                      ? 'bg-red-900/70 text-white'
+                      : 'bg-red-100 text-red-800'
+                  }`}
+                >
+                  {minutasPendentesCount}
                 </span>
               )}
             </button>
@@ -1504,6 +1674,145 @@ export default function App() {
               </Suspense>
             )}
           </div>
+        ) : activeView === 'modelos' ? (
+          <Suspense fallback={LazySectionFallback}>
+            <TextModelsWorkspace
+              customTemplates={textTemplates}
+              isLoading={isTextTemplatesLoading}
+              notifications={notifications}
+              fiscalizacoes={fiscalizacoes}
+              onSaveTemplate={async (tpl) => {
+                if (!user) return;
+                try {
+                  await saveTextTemplateToFirestore(user.uid, tpl);
+                } catch (err) {
+                  setFatalError(err instanceof Error ? err : new Error(String(err)));
+                }
+              }}
+              onDeleteTemplate={async (tplId) => {
+                if (!user) return;
+                try {
+                  await deleteTextTemplateFromFirestore(user.uid, tplId);
+                } catch (err) {
+                  setFatalError(err instanceof Error ? err : new Error(String(err)));
+                }
+              }}
+              onNotify={addToast}
+            />
+          </Suspense>
+        ) : activeView === 'minuta' ? (
+          <Suspense fallback={LazySectionFallback}>
+            <MinutaAndamentoWorkspace
+              items={minutasAndamento}
+              isLoading={isMinutasLoading}
+              isDiretorAnalise={isDiretorAnalise}
+              currentUserUid={user.uid}
+              currentUserLabel={sessionDisplayLabel || user.email || user.displayName || 'Equipe SST'}
+              notifications={notifications}
+              onCreateMinuta={async (input) => {
+                if (!user) return;
+                await createMinutaAndamento(
+                  user.uid,
+                  sessionDisplayLabel || user.email || user.displayName || 'Diretor de Análise',
+                  input
+                );
+              }}
+              onUpdateDiretriz={async (item, patch) => {
+                await updateMinutaDiretriz(item, patch);
+              }}
+              onUpdateExecucaoEquipe={async (item, params) => {
+                await updateMinutaExecucaoEquipe(item, params);
+              }}
+              onArchiveCompleted={async (allItems) => {
+                const count = await archiveCompletedMinutas(allItems);
+                if (count > 0) {
+                  addToast(
+                    'success',
+                    'Itens prontos arquivados!',
+                    `${count} determinação(ões) concluída(s) movida(s) para Arquivados.`
+                  );
+                }
+              }}
+              onDeleteMinuta={async (minutaId) => {
+                await deleteMinutaAndamento(minutaId);
+                addToast('info', 'Item removido da Minuta de Andamento.');
+              }}
+              onOpenProcess={(processId, processNumero) => {
+                const byId = processId ? notifications.find((n) => n.id === processId) : undefined;
+                const cleanNum = (processNumero || '').replace(/[^\d]/g, '');
+                const byNum =
+                  byId ||
+                  notifications.find(
+                    (n) =>
+                      (cleanNum && String(n.numero) === cleanNum) ||
+                      (processNumero &&
+                        (n.processo || '').toLowerCase() === processNumero.toLowerCase())
+                  );
+                if (byNum) {
+                  setEditingRecord(byNum);
+                  setIsRecordModalOpen(true);
+                } else {
+                  addToast(
+                    'info',
+                    'Processo não encontrado no exercício atual',
+                    'Altere o Ano de Exercício no cabeçalho para "Todos os Anos" se o processo for de outro exercício.'
+                  );
+                }
+              }}
+              onPushBilheteToProcess={async (targetProc, textoBilhete, actorName) => {
+                const todayBR = new Date().toLocaleDateString('pt-BR');
+                const nowTimeBR = new Date().toLocaleTimeString('pt-BR', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                });
+                const nowISO = new Date().toISOString();
+                const existingBilhetes = Array.isArray(targetProc.detalhesSST?.listaBilhetes)
+                  ? targetProc.detalhesSST.listaBilhetes
+                  : [];
+                const nextOrdem = existingBilhetes.length + 1;
+                const novoBilhete = {
+                  id: `bilhete-minuta-${Date.now()}`,
+                  ordem: nextOrdem,
+                  tipo: (nextOrdem === 1 ? 'primeiro' : 'intermediario') as
+                    | 'primeiro'
+                    | 'intermediario'
+                    | 'ultimo',
+                  tipoDetalhe: 'BILHETE' as const,
+                  rotulo: `${nextOrdem}º Bilhete (Minuta)`,
+                  data: todayBR,
+                  dias: 0,
+                  autoContagemDias: true,
+                  statusOuParecer: 'EMITIDO',
+                  despacho: textoBilhete.slice(0, 500),
+                  autor: actorName.slice(0, 120),
+                };
+
+                const updatedProc: BuildingNotification = {
+                  ...targetProc,
+                  detalhesSST: {
+                    ...(targetProc.detalhesSST || {}),
+                    dataBilhete: targetProc.detalhesSST?.dataBilhete || todayBR,
+                    ultimoBilhete: todayBR,
+                    listaBilhetes: [...existingBilhetes, novoBilhete],
+                  },
+                  historico: [
+                    {
+                      id: `log-minuta-bilhete-${Date.now()}`,
+                      data: `${todayBR} ${nowTimeBR}`,
+                      autor: actorName,
+                      acao: 'Bilhete via Minuta de Andamento',
+                      detalhes: textoBilhete.slice(0, 1000),
+                    },
+                    ...(targetProc.historico || []),
+                  ].slice(0, 150),
+                  atualizadoEm: nowISO,
+                };
+
+                await handleUpdateNotification(updatedProc);
+              }}
+              onNotify={addToast}
+            />
+          </Suspense>
         ) : (
           <Suspense fallback={LazySectionFallback}>
             <FiscalizacoesWorkspace

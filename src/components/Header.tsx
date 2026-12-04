@@ -12,6 +12,7 @@ import {
   CalendarRange,
   ChevronDown,
   ChevronUp,
+  FileText,
 } from 'lucide-react';
 import { BuildingNotification } from '../types';
 import { FiscalizacaoRecord } from '../types/fiscalizacao';
@@ -32,6 +33,8 @@ interface HeaderProps {
   yearFilterLabel?: string;
   yearScopeHint?: string;
   isSyncing?: boolean;
+  isModelsViewActive?: boolean;
+  onGoToModels?: () => void;
 }
 
 function normalizeLocHeader(loc?: string): string {
@@ -97,6 +100,8 @@ export const Header: React.FC<HeaderProps> = ({
   yearFilterLabel = 'Ano de Exercício:',
   yearScopeHint,
   isSyncing = false,
+  isModelsViewActive = false,
+  onGoToModels,
 }) => {
   const [todayLabel, setTodayLabel] = useState(() => getTodayFormattedExtenso());
   const [showAllYears, setShowAllYears] = useState(false);
@@ -227,6 +232,22 @@ export const Header: React.FC<HeaderProps> = ({
             <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
             {userEmail || 'Sessão ativa'}
           </span>
+
+          {onGoToModels && (
+            <button
+              type="button"
+              onClick={onGoToModels}
+              title="Abrir Modelos de Textos para Processos (LE, CAA e personalizados)"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                isModelsViewActive
+                  ? 'bg-red-700 text-white border-red-600'
+                  : 'bg-slate-800 hover:bg-red-700 text-slate-100 border-slate-700 hover:border-red-600'
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Ir para Modelo</span>
+            </button>
+          )}
 
           {onSignOut && (
             <button

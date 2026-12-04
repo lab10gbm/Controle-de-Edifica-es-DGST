@@ -2,9 +2,9 @@
 
 ## 1. Data Invariants (Invariantes de Dados)
 1. **Autenticação e E-mail Verificado:** Nenhuma operação de leitura ou escrita em `/users/**` é permitida sem `request.auth != null` e `request.auth.token.email_verified == true`.
-2. **Isolamento de PII e Propriedade:** Documentos em `/users/{userId}`, `/users/{userId}/years/{yearId}`, `/users/{userId}/years/{yearId}/notifications/{notificationId}` e `/users/{userId}/fiscalizacoes/{fiscalizacaoId}` contêm PII (`email`, `cpfOuCnpj`, `documentoCpfCnpj`, `telefone`, `endereco`). Somente o proprietário (`request.auth.uid == userId`) ou o administrador autenticado (`sst10gbm@gmail.com` com `email_verified == true` ou documento em `/admins/{uid}`) podem ler ou gravar.
+2. **Isolamento de PII e Propriedade:** Documentos em `/users/{userId}`, `/users/{userId}/years/{yearId}`, `/users/{userId}/years/{yearId}/notifications/{notificationId}`, `/users/{userId}/fiscalizacoes/{fiscalizacaoId}` e `/users/{userId}/textTemplates/{templateId}` pertencem ao respectivo proprietário (`request.auth.uid == userId`) ou administrador autenticado (`sst10gbm@gmail.com` com `email_verified == true` ou documento em `/admins/{uid}`).
 3. **Integridade Relacional (Master Gate):**
-   - Um exercício anual em `/users/{userId}/years/{yearId}` e uma fiscalização em `/users/{userId}/fiscalizacoes/{fiscalizacaoId}` não podem existir sem o documento pai `/users/{userId}` (`exists` ou `existsAfter` em lote).
+   - Um exercício anual em `/users/{userId}/years/{yearId}`, uma fiscalização em `/users/{userId}/fiscalizacoes/{fiscalizacaoId}` e um modelo de texto em `/users/{userId}/textTemplates/{templateId}` não podem existir sem o documento pai `/users/{userId}` (`exists` ou `existsAfter` em lote).
    - Uma notificação em `/users/{userId}/years/{yearId}/notifications/{notificationId}` não pode existir sem o documento pai `/users/{userId}/years/{yearId}` (`exists` ou `existsAfter` em lote).
    - O campo `ownerUid` deve corresponder exatamente a `userId` e `request.auth.uid`, e `anoExercicio` deve corresponder exatamente a `yearId`.
 4. **Imutabilidade e Integridade Temporal:**
@@ -15,7 +15,10 @@
    - Todos os campos string e arrays possuem limites máximos explícitos de tamanho (`.size() <= MAX`).
    - Todos os IDs de documento (`userId`, `yearId`, `notificationId`) validados com `^[a-zA-Z0-9_\-]+$` e tamanho `<= 128`.
 6. **List Queries Seguras:**
-   - Toda regra `allow list` avalia `resource.data.ownerUid == request.auth.uid` diretamente, proibindo consultas sem filtro de proprietário e sem leituras `get()`/`exists()` em `allow list`.
+   - Toda regra `allow list` avalia `resource.data.ownerUid == request.auth.uid` (coleções privadas) ou `resource.data.scope == 'sst_10gbm'` (mural compartilhado `/minutasAndamento`), proibindo consultas sem filtro explícito e sem leituras `get()`/`exists()` em `allow list`.
+7. **Controle Hierárquico em `/minutasAndamento/{minutaId}` (Diretor de Análise vs. Equipe):**
+   - Somente `isAdmin()` (Diretor de Análise) pode criar, editar a diretriz (`tipoAcao`, `instrucao`, `processoNumero`, `edificacao`, `arquivado`) ou excluir itens da Minuta de Andamento.
+   - Usuários verificados da equipe (`isVerifiedUser()`) podem listar/ler os itens de `scope == 'sst_10gbm'` e atualizar exclusivamente os campos de execução (`statusExecucao`, `concluidoPor`, `concluidoPorUid`, `concluidoEm`, `observacaoEquipe`, `atualizadoEm`, `updatedAt`) enquanto `arquivado == false`.
 
 ---
 

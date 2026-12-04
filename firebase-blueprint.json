@@ -340,6 +340,95 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ProcessTextTemplate": {
+      "title": "ProcessTextTemplate",
+      "description": "Modelo de texto padronizado para digitação de documentos da DGST (Laudo de Exigências, CAA, despachos e outros).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "titulo": { "type": "string", "maxLength": 200 },
+        "subtitulo": { "type": "string", "maxLength": 200 },
+        "categoria": {
+          "type": "string",
+          "enum": ["LE", "CAA", "NOTIFICACAO", "DESPACHO", "OUTRO"]
+        },
+        "instrucaoImportante": { "type": "string", "maxLength": 1000 },
+        "conteudo": { "type": "string", "maxLength": 12000 },
+        "isPadrao": { "type": "boolean" },
+        "ordem": { "type": "number" },
+        "criadoEm": { "type": "string", "maxLength": 64 },
+        "atualizadoEm": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "titulo",
+        "subtitulo",
+        "categoria",
+        "instrucaoImportante",
+        "conteudo",
+        "isPadrao",
+        "ordem",
+        "criadoEm",
+        "atualizadoEm",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MinutaAndamentoItem": {
+      "title": "MinutaAndamentoItem",
+      "description": "Item de rascunho/minuta de andamento do Diretor de Análise com diretriz para o processo e confirmação de pronto pela equipe SST.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "scope": { "type": "string", "enum": ["sst_10gbm"], "maxLength": 32 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "autorNome": { "type": "string", "maxLength": 160 },
+        "processoId": { "type": "string", "maxLength": 128 },
+        "processoNumero": { "type": "string", "maxLength": 64 },
+        "anoExercicio": { "type": "string", "maxLength": 4 },
+        "edificacao": { "type": "string", "maxLength": 300 },
+        "tipoAcao": { "type": "string", "enum": ["BILHETE", "OK", "VERIFIQUE"] },
+        "instrucao": { "type": "string", "maxLength": 4000 },
+        "statusExecucao": { "type": "string", "enum": ["PENDENTE", "PRONTO"] },
+        "concluidoPor": { "type": "string", "maxLength": 160 },
+        "concluidoPorUid": { "type": "string", "maxLength": 128 },
+        "concluidoEm": { "type": "string", "maxLength": 64 },
+        "observacaoEquipe": { "type": "string", "maxLength": 1000 },
+        "arquivado": { "type": "boolean" },
+        "ordem": { "type": "number" },
+        "criadoEm": { "type": "string", "maxLength": 64 },
+        "atualizadoEm": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "scope",
+        "ownerUid",
+        "autorNome",
+        "processoId",
+        "processoNumero",
+        "anoExercicio",
+        "edificacao",
+        "tipoAcao",
+        "instrucao",
+        "statusExecucao",
+        "concluidoPor",
+        "concluidoPorUid",
+        "concluidoEm",
+        "observacaoEquipe",
+        "arquivado",
+        "ordem",
+        "criadoEm",
+        "atualizadoEm",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -366,6 +455,18 @@
         "$ref": "#/entities/FiscalizacaoRecord"
       },
       "description": "Registros de notificações, autos de infração, interdições e TACs de fiscalização do 10º GBM."
+    },
+    "/users/{userId}/textTemplates/{templateId}": {
+      "schema": {
+        "$ref": "#/entities/ProcessTextTemplate"
+      },
+      "description": "Modelos de textos padronizados para digitação de documentos DGST (LE, CAA e personalizados)."
+    },
+    "/minutasAndamento/{minutaId}": {
+      "schema": {
+        "$ref": "#/entities/MinutaAndamentoItem"
+      },
+      "description": "Mural compartilhado de Minuta de Andamento controlado pelo Diretor de Análise com confirmação de Pronto pela equipe SST."
     }
   }
 }

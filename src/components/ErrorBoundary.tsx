@@ -100,7 +100,7 @@ export class ErrorBoundary extends React.Component<
               </p>
             )}
 
-            <details className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-600">
+            <details open className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-600">
               <summary className="font-semibold cursor-pointer text-slate-700">
                 Detalhes técnicos do diagnóstico
               </summary>

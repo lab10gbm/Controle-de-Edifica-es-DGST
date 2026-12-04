@@ -205,6 +205,7 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
     vencidosCount,
     alertaPrazoCount,
     noPrazoCount,
+    concluidosSemBaixaCount,
   } = useMemo(() => {
     const active: BuildingNotification[] = [];
     const pronto: BuildingNotification[] = [];
@@ -215,6 +216,7 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
     let vencidos = 0;
     let alerta = 0;
     let noPrazo = 0;
+    let concluidosSemBaixa = 0;
 
     for (const item of notifications) {
       const loc = item.detalhesSST?.localizacao;
@@ -242,6 +244,8 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
           } else {
             noPrazo += 1;
           }
+        } else {
+          concluidosSemBaixa += 1;
         }
       }
     }
@@ -257,6 +261,7 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
       vencidosCount: vencidos,
       alertaPrazoCount: alerta,
       noPrazoCount: noPrazo,
+      concluidosSemBaixaCount: concluidosSemBaixa,
     };
   }, [notifications]);
 
@@ -341,6 +346,20 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
                     <span className="text-slate-300 text-xs" aria-hidden="true">·</span>
                     <span className="text-xs font-medium text-blue-700 tabular-nums">
                       {noPrazoCount} no prazo
+                    </span>
+                  </>
+                )}
+                {concluidosSemBaixaCount > 0 && (
+                  <>
+                    <span className="text-slate-300 text-xs" aria-hidden="true">·</span>
+                    <span
+                      className="text-xs font-medium text-emerald-700 tabular-nums"
+                      title="Processos já concluídos (Data do Pronto ou Status deferido/entregue), mas cuja Localização ainda não foi movida para PRONTO ou INTERNET"
+                    >
+                      {concluidosSemBaixaCount}{' '}
+                      {concluidosSemBaixaCount === 1
+                        ? 'concluído (loc. pendente)'
+                        : 'concluídos (loc. pendente)'}
                     </span>
                   </>
                 )}
