@@ -5,6 +5,7 @@ import {
   doc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   onSnapshot,
   query,
   serverTimestamp,
@@ -23,8 +24,12 @@ import {
   SSTProcessDetails,
 } from '../types';
 
+export const WORKSPACE_ID = 'sst_10gbm';
+export const DEFAULT_OPERATOR_UID = 'sst_10gbm_direto';
+
 export interface FiscalYearBucket {
   year: string;
+  scope?: string;
   ownerUid: string;
   label: string;
 }
@@ -303,6 +308,7 @@ function buildUpdatableNotificationFields(
 function fromFirestoreDoc(data: Record<string, any>, docId: string, yearId: string): BuildingNotification {
   return {
     id: docId,
+    scope: typeof data.scope === 'string' ? data.scope : WORKSPACE_ID,
     ownerUid: data.ownerUid,
     anoExercicio: yearId,
     numero: typeof data.numero === 'number' ? data.numero : 0,
@@ -437,12 +443,37 @@ export async function ensureUserProfile(
   }
 }
 
+let workspaceVerified = false;
+
+export async function ensureWorkspaceRoot(): Promise<void> {
+  if (workspaceVerified) return;
+  const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
+  const path = `workspaces/${WORKSPACE_ID}`;
+  try {
+    const snap = await getDocFromServer(wsRef);
+    if (!snap.exists()) {
+      await setDoc(wsRef, {
+        id: WORKSPACE_ID,
+        scope: WORKSPACE_ID,
+        nome: 'SST - 10º GBM (Angra dos Reis)',
+        unidade: '10º GBM',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    workspaceVerified = true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function ensureYearBucket(uid: string, yearId: string): Promise<void> {
   if (!/^\d{4}$/.test(yearId)) {
     throw new Error(`Ano de exercício inválido: ${yearId}`);
   }
-  const yearRef = doc(db, 'users', uid, 'years', yearId);
-  const path = `users/${uid}/years/${yearId}`;
+  await ensureWorkspaceRoot();
+  const yearRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId);
+  const path = `workspaces/${WORKSPACE_ID}/years/${yearId}`;
   try {
     const snap = await getDocFromServer(yearRef);
     if (!snap.exists()) {
@@ -451,6 +482,7 @@ export async function ensureYearBucket(uid: string, yearId: string): Promise<voi
       }
       await setDoc(yearRef, {
         year: yearId,
+        scope: WORKSPACE_ID,
         ownerUid: uid,
         label: `Exercício ${yearId}`,
         createdAt: serverTimestamp(),
@@ -462,12 +494,227 @@ export async function ensureYearBucket(uid: string, yearId: string): Promise<voi
   }
 }
 
-export function subscribeToYearBuckets(
+export async function fetchYearBucketsOnce(
+  _uid: string,
+  preferServer = false
+): Promise<string[]> {
+  const path = `workspaces/${WORKSPACE_ID}/years`;
+  const q = query(
+    collection(db, 'workspaces', WORKSPACE_ID, 'years'),
+    where('scope', '==', WORKSPACE_ID)
+  );
+  try {
+    const snapshot = preferServer
+      ? await getDocsFromServer(q).catch(() => getDocs(q))
+      : await getDocs(q);
+    return snapshot.docs
+      .map((d) => String(d.data()?.year || d.id))
+      .filter((y) => /^\d{4}$/.test(y))
+      .sort();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchNotificationsForYearOnce(
+  _uid: string,
+  yearId: string,
+  preferServer = false
+): Promise<BuildingNotification[]> {
+  const path = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications`;
+  const q = query(
+    collection(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications'),
+    where('scope', '==', WORKSPACE_ID)
+  );
+  try {
+    const snapshot = preferServer
+      ? await getDocsFromServer(q).catch(() => getDocs(q))
+      : await getDocs(q);
+    return snapshot.docs.map((d) => fromFirestoreDoc(d.data(), d.id, yearId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export interface FirestoreCollectionCheck {
+  label: string;
+  path: string;
+  count: number;
+  error?: string;
+}
+
+export interface FirestoreDiagnosticReport {
+  checkedAt: string;
+  uid: string;
+  userDocExists: boolean;
+  userDocError?: string;
+  yearsFound: string[];
+  checks: FirestoreCollectionCheck[];
+  bravoRg54444Exists?: boolean | null;
+}
+
+export async function runFirestoreDiagnostic(
   uid: string,
-  onData: (years: string[]) => void
+  isAdmin: boolean
+): Promise<FirestoreDiagnosticReport> {
+  const checks: FirestoreCollectionCheck[] = [];
+  let userDocExists = false;
+  let userDocError: string | undefined;
+
+  if (auth.currentUser && auth.currentUser.uid === uid) {
+    try {
+      const userSnap = await getDocFromServer(doc(db, 'users', uid));
+      userDocExists = userSnap.exists();
+    } catch (err) {
+      userDocError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  let yearsFound: string[] = [];
+  try {
+    const yearsSnap = await getDocsFromServer(
+      query(collection(db, 'workspaces', WORKSPACE_ID, 'years'), where('scope', '==', WORKSPACE_ID))
+    );
+    yearsFound = yearsSnap.docs
+      .map((d) => String(d.data()?.year || d.id))
+      .filter((y) => /^\d{4}$/.test(y))
+      .sort();
+    checks.push({
+      label: 'Anos (years)',
+      path: `workspaces/${WORKSPACE_ID}/years`,
+      count: yearsSnap.size,
+    });
+  } catch (err) {
+    checks.push({
+      label: 'Anos (years)',
+      path: `workspaces/${WORKSPACE_ID}/years`,
+      count: 0,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  const currentYr = String(new Date().getFullYear());
+  const yearsToProbe = Array.from(
+    new Set([...yearsFound, '2024', '2025', '2026', '2027', currentYr])
+  )
+    .filter((y) => /^\d{4}$/.test(y))
+    .sort();
+
+  for (const yr of yearsToProbe) {
+    const path = `workspaces/${WORKSPACE_ID}/years/${yr}/notifications`;
+    try {
+      const snap = await getDocsFromServer(
+        query(
+          collection(db, 'workspaces', WORKSPACE_ID, 'years', yr, 'notifications'),
+          where('scope', '==', WORKSPACE_ID)
+        )
+      );
+      checks.push({
+        label: `Processos ${yr}`,
+        path,
+        count: snap.size,
+      });
+    } catch (err) {
+      checks.push({
+        label: `Processos ${yr}`,
+        path,
+        count: 0,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  try {
+    const fiscSnap = await getDocsFromServer(
+      query(
+        collection(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes'),
+        where('scope', '==', WORKSPACE_ID)
+      )
+    );
+    checks.push({
+      label: 'Fiscalizações',
+      path: `workspaces/${WORKSPACE_ID}/fiscalizacoes`,
+      count: fiscSnap.size,
+    });
+  } catch (err) {
+    checks.push({
+      label: 'Fiscalizações',
+      path: `workspaces/${WORKSPACE_ID}/fiscalizacoes`,
+      count: 0,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  try {
+    const tplSnap = await getDocsFromServer(
+      query(
+        collection(db, 'workspaces', WORKSPACE_ID, 'textTemplates'),
+        where('scope', '==', WORKSPACE_ID)
+      )
+    );
+    checks.push({
+      label: 'Modelos de Textos',
+      path: `workspaces/${WORKSPACE_ID}/textTemplates`,
+      count: tplSnap.size,
+    });
+  } catch (err) {
+    checks.push({
+      label: 'Modelos de Textos',
+      path: `workspaces/${WORKSPACE_ID}/textTemplates`,
+      count: 0,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  try {
+    const minSnap = await getDocsFromServer(
+      query(collection(db, 'minutasAndamento'), where('scope', '==', WORKSPACE_ID))
+    );
+    checks.push({
+      label: 'Minutas Compartilhadas',
+      path: 'minutasAndamento',
+      count: minSnap.size,
+    });
+  } catch (err) {
+    checks.push({
+      label: 'Minutas Compartilhadas',
+      path: 'minutasAndamento',
+      count: 0,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  let bravoRg54444Exists: boolean | null | undefined;
+  if (auth.currentUser && isAdmin && uid !== 'rg:54444') {
+    try {
+      const rgSnap = await getDocFromServer(doc(db, 'users', 'rg:54444'));
+      bravoRg54444Exists = rgSnap.exists();
+    } catch {
+      bravoRg54444Exists = null;
+    }
+  }
+
+  return {
+    checkedAt: new Date().toLocaleTimeString('pt-BR'),
+    uid,
+    userDocExists,
+    userDocError,
+    yearsFound,
+    checks,
+    bravoRg54444Exists,
+  };
+}
+
+export function subscribeToYearBuckets(
+  _uid: string,
+  onData: (years: string[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
-  const path = `users/${uid}/years`;
-  const q = query(collection(db, 'users', uid, 'years'), where('ownerUid', '==', uid));
+  const path = `workspaces/${WORKSPACE_ID}/years`;
+  const q = query(
+    collection(db, 'workspaces', WORKSPACE_ID, 'years'),
+    where('scope', '==', WORKSPACE_ID)
+  );
   return onSnapshot(
     q,
     (snapshot) => {
@@ -478,35 +725,58 @@ export function subscribeToYearBuckets(
       onData(years);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        if (onError) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        } else {
+          throw wrapped;
+        }
+      }
     }
   );
 }
 
 export function subscribeToNotificationsForYear(
-  uid: string,
+  _uid: string,
   yearId: string,
-  onData: (records: BuildingNotification[]) => void
+  onData: (records: BuildingNotification[]) => void,
+  onError?: (err: Error) => void,
+  onMeta?: (info: { fromCache: boolean; count: number }) => void
 ): Unsubscribe {
-  const path = `users/${uid}/years/${yearId}/notifications`;
+  const path = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications`;
   const q = query(
-    collection(db, 'users', uid, 'years', yearId, 'notifications'),
-    where('ownerUid', '==', uid)
+    collection(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications'),
+    where('scope', '==', WORKSPACE_ID)
   );
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snapshot) => {
       const items = snapshot.docs.map((d) => fromFirestoreDoc(d.data(), d.id, yearId));
-      onData(items);
+      onMeta?.({ fromCache: snapshot.metadata.fromCache, count: items.length });
+      if (!snapshot.metadata.fromCache || items.length > 0) {
+        onData(items);
+      }
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        if (onError) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        } else {
+          throw wrapped;
+        }
+      }
     }
   );
 }
 
 const ALLOWED_NOTIFICATION_KEYS = new Set([
   'id',
+  'scope',
   'ownerUid',
   'anoExercicio',
   'numero',
@@ -542,6 +812,7 @@ const ALLOWED_NOTIFICATION_KEYS = new Set([
 
 const REQUIRED_NOTIFICATION_KEYS = [
   'id',
+  'scope',
   'ownerUid',
   'anoExercicio',
   'numero',
@@ -626,7 +897,10 @@ function findNotificationRuleViolations(
   }
 
   if (data.id !== docId) violations.push('mismatch:id');
-  if (data.ownerUid !== uid) violations.push('mismatch:ownerUid');
+  if (data.scope !== WORKSPACE_ID) violations.push('mismatch:scope');
+  if (typeof data.ownerUid !== 'string' || !/^[a-zA-Z0-9_:-]{1,128}$/.test(data.ownerUid)) {
+    violations.push('invalid:ownerUid');
+  }
   if (data.anoExercicio !== yearId) violations.push('mismatch:anoExercicio');
   if (typeof data.numero !== 'number' || !Number.isFinite(data.numero) || data.numero < 0) {
     violations.push('invalid:numero');
@@ -775,7 +1049,7 @@ async function updateNotificationDocWithRepair(
   fallbackRecord: BuildingNotification,
   nowISO: string
 ): Promise<void> {
-  const targetRef = doc(db, 'users', uid, 'years', yearId, 'notifications', docId);
+  const targetRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications', docId);
   try {
     await updateDoc(targetRef, {
       ...updatable,
@@ -813,6 +1087,7 @@ async function updateNotificationDocWithRepair(
         const missingDocCandidate: Record<string, unknown> = {
           ...updatable,
           id: docId,
+          scope: WORKSPACE_ID,
           ownerUid: uid,
           anoExercicio: yearId,
           criadoEm: clampStr(fallbackRecord.criadoEm || nowISO, 64),
@@ -845,7 +1120,12 @@ async function updateNotificationDocWithRepair(
       const histArr = Array.isArray(updatable.historico) ? updatable.historico : [];
       const bilArr = Array.isArray(detObj.listaBilhetes) ? detObj.listaBilhetes : [];
 
-      const isOwnedDoc = !existingData.ownerUid || existingData.ownerUid === uid;
+      const resolvedOwnerUid = clampStr(
+        (typeof existingData.ownerUid === 'string' && existingData.ownerUid) ||
+          fallbackRecord.ownerUid ||
+          uid,
+        128
+      );
 
       const resolvedCriadoEm = clampStr(
         (typeof existingData.criadoEm === 'string' && existingData.criadoEm) ||
@@ -857,7 +1137,8 @@ async function updateNotificationDocWithRepair(
       const candidateDoc: Record<string, unknown> = {
         ...updatable,
         id: docId,
-        ownerUid: uid,
+        scope: WORKSPACE_ID,
+        ownerUid: resolvedOwnerUid,
         anoExercicio: yearId,
         criadoEm: resolvedCriadoEm,
       };
@@ -907,11 +1188,6 @@ async function updateNotificationDocWithRepair(
         .filter(Boolean)
         .join(';');
 
-      if (!isOwnedDoc) {
-        repairStep = 'ownership_mismatch';
-        throw new Error(`${msg} [repairStep=${repairStep}; ${existingDiag}]`);
-      }
-
       const violations = findNotificationRuleViolations(candidateDoc, uid, yearId, docId);
       if (violations.length > 0) {
         console.error('Firestore notification payload rule violations:', {
@@ -956,7 +1232,7 @@ async function updateNotificationDocWithRepair(
         let probeYearUpd = 'skipped';
         let probeNew = 'skipped';
         try {
-          await updateDoc(doc(db, 'users', uid, 'years', yearId), {
+          await updateDoc(doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId), {
             label: `Exercício ${yearId}`,
             updatedAt: serverTimestamp(),
           });
@@ -966,11 +1242,13 @@ async function updateNotificationDocWithRepair(
         }
 
         const probeId = `probe_diag_${Date.now()}`;
-        const probeRef = doc(db, 'users', uid, 'years', yearId, 'notifications', probeId);
+        const probeRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications', probeId);
         try {
           await setDoc(probeRef, {
             ...candidateDoc,
             id: probeId,
+            scope: WORKSPACE_ID,
+            ownerUid: uid,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -1041,13 +1319,13 @@ export async function saveNotificationToFirestore(
   await ensureYearBucket(uid, targetYear);
 
   const updatable = buildUpdatableNotificationFields(record, nowISO);
-  const targetPath = `users/${uid}/years/${targetYear}/notifications/${safeId}`;
-  const targetRef = doc(db, 'users', uid, 'years', targetYear, 'notifications', safeId);
+  const targetPath = `workspaces/${WORKSPACE_ID}/years/${targetYear}/notifications/${safeId}`;
+  const targetRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', targetYear, 'notifications', safeId);
 
   try {
     if (isEditing && previousYearId && previousYearId !== targetYear) {
       // Processo mudou de ano (ex: usuário corrigiu data de entrada de 2026 -> 2027)
-      const oldRef = doc(db, 'users', uid, 'years', previousYearId, 'notifications', safeId);
+      const oldRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', previousYearId, 'notifications', safeId);
       await updateNotificationDocWithRepair(
         uid,
         targetYear,
@@ -1070,6 +1348,7 @@ export async function saveNotificationToFirestore(
       await setDoc(targetRef, {
         ...updatable,
         id: safeId,
+        scope: WORKSPACE_ID,
         ownerUid: uid,
         anoExercicio: targetYear,
         criadoEm: clampStr(record.criadoEm || nowISO, 64),
@@ -1081,7 +1360,8 @@ export async function saveNotificationToFirestore(
     return {
       ...record,
       id: safeId,
-      ownerUid: uid,
+      scope: WORKSPACE_ID,
+      ownerUid: record.ownerUid || uid,
       anoExercicio: targetYear,
       atualizadoEm: String(updatable.atualizadoEm),
     };
@@ -1098,8 +1378,8 @@ export async function toggleHideNotificationInFirestore(
 ): Promise<void> {
   const safeId = sanitizeDocId(record.id);
   const yearId = inferAnoExercicio(record, fallbackYear);
-  const path = `users/${uid}/years/${yearId}/notifications/${safeId}`;
-  const docRef = doc(db, 'users', uid, 'years', yearId, 'notifications', safeId);
+  const path = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications/${safeId}`;
+  const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications', safeId);
   const nowISO = new Date().toISOString();
   try {
     await updateDoc(docRef, {
@@ -1141,8 +1421,8 @@ export async function updateHistoricoAndDetailsInFirestore(
 ): Promise<void> {
   const safeId = sanitizeDocId(record.id);
   const yearId = inferAnoExercicio(record, fallbackYear);
-  const path = `users/${uid}/years/${yearId}/notifications/${safeId}`;
-  const docRef = doc(db, 'users', uid, 'years', yearId, 'notifications', safeId);
+  const path = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications/${safeId}`;
+  const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications', safeId);
   const nowISO = new Date().toISOString();
   try {
     await updateDoc(docRef, {
@@ -1178,14 +1458,14 @@ export async function updateHistoricoAndDetailsInFirestore(
 }
 
 export async function deleteNotificationFromFirestore(
-  uid: string,
+  _uid: string,
   record: BuildingNotification,
   fallbackYear: string
 ): Promise<void> {
   const safeId = sanitizeDocId(record.id);
   const yearId = inferAnoExercicio(record, fallbackYear);
-  const path = `users/${uid}/years/${yearId}/notifications/${safeId}`;
-  const docRef = doc(db, 'users', uid, 'years', yearId, 'notifications', safeId);
+  const path = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications/${safeId}`;
+  const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications', safeId);
   try {
     await deleteDoc(docRef);
   } catch (error) {
@@ -1208,17 +1488,17 @@ async function deleteDocRefsInBatches(refs: ReturnType<typeof doc>[], logPath: s
 }
 
 export async function clearYearNotificationsInFirestore(
-  uid: string,
+  _uid: string,
   yearsToClear: string[]
 ): Promise<number> {
   let totalDeleted = 0;
   for (const yearId of yearsToClear) {
     if (!/^\d{4}$/.test(yearId)) continue;
-    const path = `users/${uid}/years/${yearId}/notifications`;
+    const path = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications`;
     try {
       const q = query(
-        collection(db, 'users', uid, 'years', yearId, 'notifications'),
-        where('ownerUid', '==', uid)
+        collection(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications'),
+        where('scope', '==', WORKSPACE_ID)
       );
       const snap = await getDocs(q);
       if (!snap.empty) {
@@ -1301,8 +1581,8 @@ export async function batchImportNotificationsToFirestore(
       }
       usedDocIds.add(`${yearId}::${docId}`);
 
-      const docPath = `users/${uid}/years/${yearId}/notifications/${docId}`;
-      const docRef = doc(db, 'users', uid, 'years', yearId, 'notifications', docId);
+      const docPath = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications/${docId}`;
+      const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications', docId);
       const updatable = buildUpdatableNotificationFields(rawItem, nowISO);
       const shouldUpdate = Boolean(existingMatch && !usedDocIds.has(`updated::${yearId}::${docId}`));
       if (shouldUpdate) {
@@ -1324,6 +1604,7 @@ export async function batchImportNotificationsToFirestore(
             await setDoc(docRef, {
               ...updatable,
               id: docId,
+              scope: WORKSPACE_ID,
               ownerUid: uid,
               anoExercicio: yearId,
               criadoEm: clampStr(rawItem.criadoEm || nowISO, 64),
@@ -1382,7 +1663,7 @@ export async function syncDgstCorrelationToFirestore(
   for (const record of updates) {
     const safeId = sanitizeDocId(record.id);
     const yearId = inferAnoExercicio(record, fallbackYear);
-    const docPath = `users/${uid}/years/${yearId}/notifications/${safeId}`;
+    const docPath = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications/${safeId}`;
     const updatable = buildUpdatableNotificationFields(record, nowISO);
 
     tasks.push(async () => {
@@ -1405,8 +1686,8 @@ export async function syncDgstCorrelationToFirestore(
     }
     usedNewIds.add(`${yearId}::${safeId}`);
 
-    const docPath = `users/${uid}/years/${yearId}/notifications/${safeId}`;
-    const docRef = doc(db, 'users', uid, 'years', yearId, 'notifications', safeId);
+    const docPath = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications/${safeId}`;
+    const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications', safeId);
     const updatable = buildUpdatableNotificationFields(record, nowISO);
 
     tasks.push(async () => {
@@ -1414,6 +1695,7 @@ export async function syncDgstCorrelationToFirestore(
         await setDoc(docRef, {
           ...updatable,
           id: safeId,
+          scope: WORKSPACE_ID,
           ownerUid: uid,
           anoExercicio: yearId,
           criadoEm: clampStr(record.criadoEm || nowISO, 64),

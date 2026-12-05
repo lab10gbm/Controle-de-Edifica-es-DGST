@@ -35,19 +35,9 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isAuthorizedEmail(email) {
-      return email is string
-        && email.lower() in [
-          'sst10gbm@gmail.com',
-          'mrblous@gmail.com',
-          'lab.10gbm@gmail.com'
-        ];
-    }
-
-    function isVerifiedGoogleUser() {
-      return isSignedIn()
-        && request.auth.token.get('email_verified', false) == true
-        && isAuthorizedEmail(request.auth.token.get('email', ''));
+    // Acesso direto ao espaço institucional compartilhado (login Google e Bravo desativados por ora)
+    function isWorkspaceScope(workspaceId) {
+      return workspaceId == 'sst_10gbm';
     }
 
     function isBravoUser() {
@@ -58,27 +48,15 @@ service cloud.firestore {
         && request.auth.token.get('rg', '').size() <= 32;
     }
 
-    function isVerifiedUser() {
-      return isVerifiedGoogleUser() || isBravoUser();
-    }
-
     function isOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
-    }
-
-    function isBootstrappedAdmin() {
-      return (
-        isSignedIn()
-        && request.auth.token.get('email_verified', false) == true
-        && request.auth.token.get('email', '').lower() == 'sst10gbm@gmail.com'
-      ) || (
-        isBravoUser()
-        && request.auth.token.get('isAdmin', false) == true
-      );
+      return isSignedIn() && request.auth.uid == userId;
     }
 
     function isAdmin() {
-      return isBootstrappedAdmin() || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+      return (
+        isBravoUser()
+        && request.auth.token.get('isAdmin', false) == true
+      ) || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
 
     function isValidDocumentType(val) {
@@ -107,6 +85,17 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // Validadores Estritos de Entidades
     // -------------------------------------------------------------------------
+    function isValidWorkspaceProfile(data, workspaceId) {
+      return data.keys().hasAll(['id', 'scope', 'nome', 'unidade', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'scope', 'nome', 'unidade', 'createdAt', 'updatedAt'])
+        && data.id == workspaceId
+        && data.scope == 'sst_10gbm'
+        && data.nome is string && data.nome.size() >= 1 && data.nome.size() <= 160
+        && data.unidade is string && data.unidade.size() >= 1 && data.unidade.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'createdAt', 'updatedAt'])
@@ -121,14 +110,14 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidFiscalYearBucket(data, userId, yearId) {
-      return data.keys().hasAll(['year', 'ownerUid', 'label', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['year', 'ownerUid', 'label', 'createdAt', 'updatedAt'])
+    function isValidFiscalYearBucket(data, workspaceId, yearId) {
+      return data.keys().hasAll(['year', 'scope', 'ownerUid', 'label', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['year', 'scope', 'ownerUid', 'label', 'createdAt', 'updatedAt'])
         && isValidYearId(data.year)
         && data.year == yearId
-        && data.ownerUid == userId
-        && (data.ownerUid == request.auth.uid || isAdmin())
-        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && data.scope == workspaceId
+        && data.scope == 'sst_10gbm'
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && data.label is string && data.label.size() <= 60
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -186,10 +175,10 @@ service cloud.firestore {
         ));
     }
 
-    function isValidNotification(data, userId, yearId, notificationId) {
-      return data.keys().size() >= 31
+    function isValidNotification(data, workspaceId, yearId, notificationId) {
+      return data.keys().size() >= 32
         && data.keys().hasOnly([
-          'id', 'ownerUid', 'anoExercicio', 'numero', 'processo', 'codigoDocumento',
+          'id', 'scope', 'ownerUid', 'anoExercicio', 'numero', 'processo', 'codigoDocumento',
           'edificacao', 'requerente', 'requerenteCpfCnpj', 'tipoProcesso', 'origem', 'status', 'tipoDocumento',
           'obm', 'dataExpedicao', 'dataEntrada', 'dataValidade', 'dataTramite', 'oculto',
           'detalhesSST', 'endereco', 'proprietario', 'fiscalResponsavel', 'matriculaFiscal',
@@ -197,8 +186,9 @@ service cloud.firestore {
           'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
         ])
         && data.id == notificationId
-        && data.ownerUid == userId
-        && (data.ownerUid == request.auth.uid || isAdmin())
+        && data.scope == workspaceId
+        && data.scope == 'sst_10gbm'
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && data.anoExercicio == yearId
         && data.numero is number && data.numero >= 0
         && data.processo is string && data.processo.size() <= 64
@@ -235,9 +225,11 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidNotificationUpdateState(next, prev, userId) {
+    function isValidNotificationUpdateState(next, prev, workspaceId) {
       let hasValidCreatedAt = ('createdAt' in prev) && (prev.createdAt is timestamp);
-      return next.id == prev.id
+      return isWorkspaceScope(workspaceId)
+        && next.id == prev.id
+        && next.scope == prev.scope
         && next.ownerUid == prev.ownerUid
         && next.anoExercicio == prev.anoExercicio
         && (
@@ -245,27 +237,20 @@ service cloud.firestore {
           || (!hasValidCreatedAt && next.createdAt == request.time)
         )
         && next.updatedAt == request.time
-        && (
-          isAdmin()
-          || (
-            isOwner(userId)
-            && (!('status' in prev) || prev.status != 'Encerrado')
-            && next.diff(prev).affectedKeys().hasOnly([
-              'numero', 'processo', 'codigoDocumento', 'edificacao', 'requerente',
-              'requerenteCpfCnpj', 'tipoProcesso', 'origem', 'status', 'tipoDocumento', 'obm',
-              'dataExpedicao', 'dataEntrada', 'dataValidade', 'dataTramite',
-              'oculto', 'detalhesSST', 'endereco', 'proprietario',
-              'fiscalResponsavel', 'matriculaFiscal', 'processoAdministrativo',
-              'exigencias', 'observacoes', 'historico', 'atualizadoEm', 'updatedAt'
-            ])
-          )
-        );
+        && next.diff(prev).affectedKeys().hasOnly([
+          'numero', 'processo', 'codigoDocumento', 'edificacao', 'requerente',
+          'requerenteCpfCnpj', 'tipoProcesso', 'origem', 'status', 'tipoDocumento', 'obm',
+          'dataExpedicao', 'dataEntrada', 'dataValidade', 'dataTramite',
+          'oculto', 'detalhesSST', 'endereco', 'proprietario',
+          'fiscalResponsavel', 'matriculaFiscal', 'processoAdministrativo',
+          'exigencias', 'observacoes', 'historico', 'atualizadoEm', 'updatedAt'
+        ]);
     }
 
-    function isValidFiscalizacao(data, userId, fiscalizacaoId) {
-      return data.keys().size() == 24
+    function isValidFiscalizacao(data, workspaceId, fiscalizacaoId) {
+      return data.keys().size() == 25
         && data.keys().hasOnly([
-          'id', 'ownerUid', 'codigo', 'edificacao', 'documentoCpfCnpj',
+          'id', 'scope', 'ownerUid', 'codigo', 'edificacao', 'documentoCpfCnpj',
           'enderecoCompleto', 'municipio', 'processoVinculado', 'status',
           'dataExpedicao', 'dataValidade', 'anoExpedicao', 'rgFiscal',
           'fiscalResponsavel', 'orgaoPrincipal', 'ultimoNumeroAto',
@@ -273,8 +258,9 @@ service cloud.firestore {
           'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
         ])
         && data.id == fiscalizacaoId
-        && data.ownerUid == userId
-        && (data.ownerUid == request.auth.uid || isAdmin())
+        && data.scope == workspaceId
+        && data.scope == 'sst_10gbm'
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && data.codigo is number && data.codigo >= 0
         && data.edificacao is string && data.edificacao.size() <= 300
         && data.documentoCpfCnpj is string && data.documentoCpfCnpj.size() <= 40
@@ -311,20 +297,21 @@ service cloud.firestore {
       ];
     }
 
-    function isValidTextTemplate(data, userId, templateId) {
+    function isValidTextTemplate(data, workspaceId, templateId) {
       return data.keys().hasAll([
-          'id', 'ownerUid', 'titulo', 'subtitulo', 'categoria',
+          'id', 'scope', 'ownerUid', 'titulo', 'subtitulo', 'categoria',
           'instrucaoImportante', 'conteudo', 'isPadrao', 'ordem',
           'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerUid', 'titulo', 'subtitulo', 'categoria',
+          'id', 'scope', 'ownerUid', 'titulo', 'subtitulo', 'categoria',
           'instrucaoImportante', 'conteudo', 'isPadrao', 'ordem',
           'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
         ])
         && data.id == templateId
-        && data.ownerUid == userId
-        && (data.ownerUid == request.auth.uid || isAdmin())
+        && data.scope == workspaceId
+        && data.scope == 'sst_10gbm'
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && data.titulo is string && data.titulo.size() >= 1 && data.titulo.size() <= 200
         && data.subtitulo is string && data.subtitulo.size() <= 200
         && isValidTextTemplateCategory(data.categoria)
@@ -393,7 +380,7 @@ service cloud.firestore {
     // Documento de verificação de conectividade inicial (somente leitura pontual)
     // -------------------------------------------------------------------------
     match /test/connection {
-      allow get: if isSignedIn();
+      allow get: if database == '(default)';
       allow list, write: if false;
     }
 
@@ -401,30 +388,23 @@ service cloud.firestore {
     // Coleção de Administradores (somente leitura pelo próprio admin)
     // -------------------------------------------------------------------------
     match /admins/{adminId} {
-      allow get: if isValidId(adminId) && isVerifiedUser() && request.auth.uid == adminId;
+      allow get: if isValidId(adminId) && isSignedIn() && request.auth.uid == adminId;
       allow list, write: if false;
     }
 
     // -------------------------------------------------------------------------
-    // Mural Compartilhado: Minuta de Andamento (Diretor de Análise <-> Equipe)
+    // Mural Compartilhado: Minuta de Andamento (Acesso completo no espaço sst_10gbm)
     // -------------------------------------------------------------------------
     match /minutasAndamento/{minutaId} {
-      allow get: if isValidId(minutaId) && isVerifiedUser() && resource.data.scope == 'sst_10gbm';
-      allow list: if isVerifiedUser() && resource.data.scope == 'sst_10gbm';
+      allow get: if isValidId(minutaId) && resource.data.scope == 'sst_10gbm';
+      allow list: if resource.data.scope == 'sst_10gbm';
 
       allow create: if isValidId(minutaId)
-        && isAdmin()
         && isValidMinutaAndamento(incoming(), minutaId)
-        && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && (
-          exists(/databases/$(database)/documents/users/$(request.auth.uid))
-          || existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
-        );
+        && incoming().updatedAt == request.time;
 
       allow update: if isValidId(minutaId)
-        && isVerifiedUser()
         && isValidMinutaAndamento(incoming(), minutaId)
         && incoming().id == existing().id
         && incoming().scope == existing().scope
@@ -433,38 +413,181 @@ service cloud.firestore {
         && incoming().criadoEm == existing().criadoEm
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          (
-            isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'processoId', 'processoNumero', 'anoExercicio', 'edificacao',
-              'tipoAcao', 'instrucao', 'statusExecucao', 'concluidoPor',
-              'concluidoPorUid', 'concluidoEm', 'observacaoEquipe',
-              'arquivado', 'ordem', 'atualizadoEm', 'updatedAt'
-            ])
-          )
-          || (
-            existing().arquivado == false
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'statusExecucao', 'concluidoPor', 'concluidoPorUid',
-              'concluidoEm', 'observacaoEquipe', 'atualizadoEm', 'updatedAt'
-            ])
-            && (
-              (incoming().statusExecucao == 'PRONTO' && incoming().concluidoPorUid == request.auth.uid)
-              || (incoming().statusExecucao == 'PENDENTE' && incoming().concluidoPorUid == '')
-            )
-          )
-        );
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'processoId', 'processoNumero', 'anoExercicio', 'edificacao',
+          'tipoAcao', 'instrucao', 'statusExecucao', 'concluidoPor',
+          'concluidoPorUid', 'concluidoEm', 'observacaoEquipe',
+          'arquivado', 'ordem', 'atualizadoEm', 'updatedAt'
+        ]);
 
-      allow delete: if isValidId(minutaId) && isAdmin();
+      allow delete: if isValidId(minutaId) && resource.data.scope == 'sst_10gbm';
     }
 
     // -------------------------------------------------------------------------
-    // Perfis de Usuário e Base Anual SST
+    // Espaço Institucional Compartilhado: /workspaces/{workspaceId} (sst_10gbm)
+    // -------------------------------------------------------------------------
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && isWorkspaceScope(workspaceId);
+      allow list: if resource.data.scope == 'sst_10gbm';
+
+      allow create: if isValidId(workspaceId)
+        && isWorkspaceScope(workspaceId)
+        && isValidWorkspaceProfile(incoming(), workspaceId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(workspaceId)
+        && isWorkspaceScope(workspaceId)
+        && isValidWorkspaceProfile(incoming(), workspaceId)
+        && incoming().id == existing().id
+        && incoming().scope == existing().scope
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'unidade', 'updatedAt']);
+
+      allow delete: if false;
+
+      // Contêiner de Exercício Anual compartilhado (ex: 2026, 2027)
+      match /years/{yearId} {
+        allow get: if isValidId(workspaceId) && isValidYearId(yearId) && isWorkspaceScope(workspaceId);
+        allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
+
+        allow create: if isValidId(workspaceId)
+          && isValidYearId(yearId)
+          && isWorkspaceScope(workspaceId)
+          && isValidFiscalYearBucket(incoming(), workspaceId, yearId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+            || existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId))
+          );
+
+        allow update: if isValidId(workspaceId)
+          && isValidYearId(yearId)
+          && isWorkspaceScope(workspaceId)
+          && isValidFiscalYearBucket(incoming(), workspaceId, yearId)
+          && incoming().scope == existing().scope
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().year == existing().year
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'updatedAt']);
+
+        allow delete: if isValidId(workspaceId) && isValidYearId(yearId) && isWorkspaceScope(workspaceId);
+
+        // Processos e Notificações SST do Exercício
+        match /notifications/{notificationId} {
+          allow get: if isValidId(workspaceId) && isValidYearId(yearId) && isValidId(notificationId)
+            && isWorkspaceScope(workspaceId);
+          allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
+
+          allow create: if isValidId(workspaceId)
+            && isValidYearId(yearId)
+            && isValidId(notificationId)
+            && isWorkspaceScope(workspaceId)
+            && isValidNotification(incoming(), workspaceId, yearId, notificationId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && (
+              exists(/databases/$(database)/documents/workspaces/$(workspaceId)/years/$(yearId))
+              || existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/years/$(yearId))
+            );
+
+          allow update: if isValidId(workspaceId)
+            && isValidYearId(yearId)
+            && isValidId(notificationId)
+            && isWorkspaceScope(workspaceId)
+            && isValidNotification(incoming(), workspaceId, yearId, notificationId)
+            && isValidNotificationUpdateState(incoming(), existing(), workspaceId);
+
+          allow delete: if isValidId(workspaceId)
+            && isValidYearId(yearId)
+            && isValidId(notificationId)
+            && isWorkspaceScope(workspaceId);
+        }
+      }
+
+      // Módulo de Fiscalizações Compartilhado (DGST - 10º GBM)
+      match /fiscalizacoes/{fiscalizacaoId} {
+        allow get: if isValidId(workspaceId) && isValidId(fiscalizacaoId) && isWorkspaceScope(workspaceId);
+        allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
+
+        allow create: if isValidId(workspaceId)
+          && isValidId(fiscalizacaoId)
+          && isWorkspaceScope(workspaceId)
+          && isValidFiscalizacao(incoming(), workspaceId, fiscalizacaoId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+            || existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId))
+          );
+
+        allow update: if isValidId(workspaceId)
+          && isValidId(fiscalizacaoId)
+          && isWorkspaceScope(workspaceId)
+          && isValidFiscalizacao(incoming(), workspaceId, fiscalizacaoId)
+          && incoming().id == existing().id
+          && incoming().scope == existing().scope
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'codigo', 'edificacao', 'documentoCpfCnpj', 'enderecoCompleto',
+            'municipio', 'processoVinculado', 'status', 'dataExpedicao',
+            'dataValidade', 'anoExpedicao', 'rgFiscal', 'fiscalResponsavel',
+            'orgaoPrincipal', 'ultimoNumeroAto', 'historicoAtos', 'historicoTexto',
+            'redacao', 'observacoes', 'atualizadoEm', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(workspaceId)
+          && isValidId(fiscalizacaoId)
+          && isWorkspaceScope(workspaceId);
+      }
+
+      // Modelos de Textos Padronizados Compartilhados (LE, CAA e personalizados)
+      match /textTemplates/{templateId} {
+        allow get: if isValidId(workspaceId) && isValidId(templateId) && isWorkspaceScope(workspaceId);
+        allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
+
+        allow create: if isValidId(workspaceId)
+          && isValidId(templateId)
+          && isWorkspaceScope(workspaceId)
+          && isValidTextTemplate(incoming(), workspaceId, templateId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+            || existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId))
+          );
+
+        allow update: if isValidId(workspaceId)
+          && isValidId(templateId)
+          && isWorkspaceScope(workspaceId)
+          && isValidTextTemplate(incoming(), workspaceId, templateId)
+          && incoming().id == existing().id
+          && incoming().scope == existing().scope
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'titulo', 'subtitulo', 'categoria', 'instrucaoImportante',
+            'conteudo', 'isPadrao', 'ordem', 'atualizadoEm', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(workspaceId)
+          && isValidId(templateId)
+          && isWorkspaceScope(workspaceId);
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Perfis Privados de Usuário (/users/{userId}) - estritamente isolados
     // -------------------------------------------------------------------------
     match /users/{userId} {
       allow get: if isValidUserId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isVerifiedUser() && resource.data.uid == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
 
       allow create: if isValidUserId(userId)
         && isOwner(userId)
@@ -490,163 +613,6 @@ service cloud.firestore {
         );
 
       allow delete: if false;
-
-      // Módulo de Notificações / Fiscalização (DGST - 10º GBM)
-      match /fiscalizacoes/{fiscalizacaoId} {
-        allow get: if isValidUserId(userId) && isValidId(fiscalizacaoId) && (isOwner(userId) || isAdmin());
-        allow list: if isOwner(userId) && resource.data.ownerUid == request.auth.uid;
-
-        allow create: if isValidUserId(userId)
-          && isValidId(fiscalizacaoId)
-          && (isOwner(userId) || isAdmin())
-          && isValidFiscalizacao(incoming(), userId, fiscalizacaoId)
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && (
-            exists(/databases/$(database)/documents/users/$(userId))
-            || existsAfter(/databases/$(database)/documents/users/$(userId))
-          );
-
-        allow update: if isValidUserId(userId)
-          && isValidId(fiscalizacaoId)
-          && isValidFiscalizacao(incoming(), userId, fiscalizacaoId)
-          && incoming().id == existing().id
-          && incoming().ownerUid == existing().ownerUid
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && (
-            isAdmin()
-            || (
-              isOwner(userId)
-              && existing().status != 'Encerrado'
-              && existing().status != 'Cancelado'
-              && (
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'status', 'historicoAtos', 'historicoTexto', 'orgaoPrincipal',
-                  'ultimoNumeroAto', 'observacoes', 'atualizadoEm', 'updatedAt'
-                ])
-                || incoming().diff(existing()).affectedKeys().hasOnly([
-                  'codigo', 'edificacao', 'documentoCpfCnpj', 'enderecoCompleto',
-                  'municipio', 'processoVinculado', 'status', 'dataExpedicao',
-                  'dataValidade', 'anoExpedicao', 'rgFiscal', 'fiscalResponsavel',
-                  'orgaoPrincipal', 'ultimoNumeroAto', 'historicoAtos', 'historicoTexto',
-                  'redacao', 'observacoes', 'atualizadoEm', 'updatedAt'
-                ])
-              )
-            )
-          );
-
-        allow delete: if isValidUserId(userId)
-          && isValidId(fiscalizacaoId)
-          && (isOwner(userId) || isAdmin());
-      }
-
-      // Contêiner de Exercício Anual (ex: 2026, 2027)
-      match /years/{yearId} {
-        allow get: if isValidUserId(userId) && isValidYearId(yearId) && (isOwner(userId) || isAdmin());
-        allow list: if isOwner(userId) && resource.data.ownerUid == request.auth.uid;
-
-        allow create: if isValidUserId(userId)
-          && isValidYearId(yearId)
-          && (isOwner(userId) || isAdmin())
-          && isValidFiscalYearBucket(incoming(), userId, yearId)
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && (
-            exists(/databases/$(database)/documents/users/$(userId))
-            || existsAfter(/databases/$(database)/documents/users/$(userId))
-          );
-
-        allow update: if isValidUserId(userId)
-          && isValidYearId(yearId)
-          && isValidFiscalYearBucket(incoming(), userId, yearId)
-          && incoming().ownerUid == existing().ownerUid
-          && incoming().year == existing().year
-          && (
-            (('createdAt' in existing()) && (existing().createdAt is timestamp) && incoming().createdAt == existing().createdAt)
-            || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
-          )
-          && incoming().updatedAt == request.time
-          && (
-            isAdmin()
-            || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'updatedAt']))
-          );
-
-        allow delete: if isValidUserId(userId) && isValidYearId(yearId) && (isOwner(userId) || isAdmin());
-
-        // Notificações e Processos SST do Exercício
-        match /notifications/{notificationId} {
-          allow get: if isValidUserId(userId) && isValidYearId(yearId) && isValidId(notificationId)
-            && (isOwner(userId) || isAdmin());
-          allow list: if isOwner(userId) && resource.data.ownerUid == request.auth.uid;
-
-          allow create: if isValidUserId(userId)
-            && isValidYearId(yearId)
-            && isValidId(notificationId)
-            && (isOwner(userId) || isAdmin())
-            && isValidNotification(incoming(), userId, yearId, notificationId)
-            && incoming().createdAt == request.time
-            && incoming().updatedAt == request.time
-            && (
-              exists(/databases/$(database)/documents/users/$(userId)/years/$(yearId))
-              || existsAfter(/databases/$(database)/documents/users/$(userId)/years/$(yearId))
-            );
-
-          allow update: if isSignedIn()
-            && isValidUserId(userId)
-            && isValidYearId(yearId)
-            && isValidId(notificationId)
-            && isValidNotification(request.resource.data, userId, yearId, notificationId)
-            && isValidNotificationUpdateState(request.resource.data, resource.data, userId);
-
-          allow delete: if isValidUserId(userId)
-            && isValidYearId(yearId)
-            && isValidId(notificationId)
-            && (isOwner(userId) || isAdmin());
-        }
-      }
-
-      // Modelos de Textos Padronizados para Processos (LE, CAA e personalizados)
-      match /textTemplates/{templateId} {
-        allow get: if isValidUserId(userId) && isValidId(templateId) && (isOwner(userId) || isAdmin());
-        allow list: if isOwner(userId) && resource.data.ownerUid == request.auth.uid;
-
-        allow create: if isValidUserId(userId)
-          && isValidId(templateId)
-          && (isOwner(userId) || isAdmin())
-          && isValidTextTemplate(incoming(), userId, templateId)
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && (
-            exists(/databases/$(database)/documents/users/$(userId))
-            || existsAfter(/databases/$(database)/documents/users/$(userId))
-          );
-
-        allow update: if isValidUserId(userId)
-          && isValidId(templateId)
-          && isValidTextTemplate(incoming(), userId, templateId)
-          && incoming().id == existing().id
-          && incoming().ownerUid == existing().ownerUid
-          && (
-            (('createdAt' in existing()) && (existing().createdAt is timestamp) && incoming().createdAt == existing().createdAt)
-            || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
-          )
-          && incoming().updatedAt == request.time
-          && (
-            isAdmin()
-            || (
-              isOwner(userId)
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'titulo', 'subtitulo', 'categoria', 'instrucaoImportante',
-                'conteudo', 'isPadrao', 'ordem', 'atualizadoEm', 'updatedAt'
-              ])
-            )
-          );
-
-        allow delete: if isValidUserId(userId)
-          && isValidId(templateId)
-          && (isOwner(userId) || isAdmin());
-      }
     }
   }
 }

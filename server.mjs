@@ -3,16 +3,8 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import dotenv from 'dotenv';
-// Carregar .env.local em desenvolvimento (sobrescreve .env)
-if (process.env.NODE_ENV !== 'production' && !process.env.RENDER && !process.env.VERCEL) {
-  dotenv.config({ path: new URL('.env.local', import.meta.url).pathname, override: true });
-}
 import { initializeApp, cert, applicationDefault, getApps, getApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import pg from 'pg';
-import { createDgstRouter } from './src/server/dgstRoutes.mjs';
-const { Pool } = pg;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -157,26 +149,7 @@ function resolveTargetUid(verifiedRg) {
 }
 
 app.disable('x-powered-by');
-app.use(express.json({ limit: '4mb' }));
-
-// ─── Neon data-layer router ──────────────────────────────────────────────────
-const rawNeonUrl = (process.env.BOLETIM_DATABASE_URL || process.env.DATABASE_URL || '').trim().replace(/^"|"$/g, '');
-let neonPool = null;
-if (rawNeonUrl) {
-  neonPool = new Pool({
-    connectionString: rawNeonUrl,
-    max: 5,
-    idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 10000,
-  });
-  neonPool.on('error', (err) => {
-    console.error('[Neon] Pool error (non-fatal):', err.message);
-  });
-} else {
-  console.warn('[Neon] BOLETIM_DATABASE_URL não definida — rotas /api/dgst/* retornarão 503.');
-}
-app.use(createDgstRouter(neonPool));
-// ────────────────────────────────────────────────────────────────────────────
+app.use(express.json({ limit: '16kb' }));
 
 app.get('/healthz', (_req, res) => {
   res.status(200).json({ ok: true });
@@ -238,7 +211,17 @@ app.post('/api/auth/bravo-login', async (req, res) => {
     return;
   }
 
-  // Firebase Admin é opcional — sem ele o login ainda funciona com sessão própria
+  const { app: adminApp, error: adminError } = getFirebaseAdminApp();
+  if (!adminApp) {
+    res.status(503).json({
+      success: false,
+      error: 'FIREBASE_ADMIN_NOT_CONFIGURED',
+      code: 'FIREBASE_ADMIN_NOT_CONFIGURED',
+      message: adminError || 'Credencial do Firebase Admin não configurada no servidor.',
+    });
+    return;
+  }
+
   let bravoRes;
   let bravoText = '';
   try {
@@ -314,38 +297,29 @@ app.post('/api/auth/bravo-login', async (req, res) => {
   const isAdmin = Boolean(bravoData.isAdmin);
   const targetUid = resolveTargetUid(verifiedRg);
 
-  // Tentar emitir Firebase Custom Token (requer FIREBASE_SERVICE_ACCOUNT_JSON)
-  // Se Firebase Admin não estiver configurado, retorna sessão própria sem custom token
-  const { app: adminApp } = getFirebaseAdminApp();
-  if (adminApp) {
-    try {
-      const customToken = await getAuth(adminApp).createCustomToken(targetUid, {
-        bravoAuth: true,
-        rg: verifiedRg,
-        name: verifiedName,
-        isAdmin,
-      });
-      return res.status(200).json({
-        success: true,
-        customToken,
-        uid: targetUid,
-        rg: verifiedRg,
-        name: verifiedName,
-        isAdmin,
-      });
-    } catch {
-      // Firebase Admin falhou — continua para sessão própria
-    }
-  }
+  try {
+    const customToken = await getAuth(adminApp).createCustomToken(targetUid, {
+      bravoAuth: true,
+      rg: verifiedRg,
+      name: verifiedName,
+      isAdmin,
+    });
 
-  // Sessão própria (sem Firebase): retorna uid + dados direto
-  res.status(200).json({
-    success: true,
-    uid: targetUid,
-    rg: verifiedRg,
-    name: verifiedName,
-    isAdmin,
-  });
+    res.status(200).json({
+      success: true,
+      customToken,
+      rg: verifiedRg,
+      name: verifiedName,
+      isAdmin,
+    });
+  } catch {
+    res.status(500).json({
+      success: false,
+      error: 'TOKEN_MINT_FAILED',
+      code: 'TOKEN_MINT_FAILED',
+      message: 'Erro ao gerar token de sessão no Firebase.',
+    });
+  }
 });
 
 async function startServer() {

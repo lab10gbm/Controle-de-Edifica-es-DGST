@@ -141,6 +141,7 @@ export interface BuildingNotification {
   atualizadoEm: string;
   anoExercicio?: string;
   ownerUid?: string;
+  scope?: string;
 }
 
 export interface FilterState {

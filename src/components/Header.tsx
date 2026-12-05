@@ -236,7 +236,7 @@ export const Header: React.FC<HeaderProps> = ({
 
           <span className="flex items-center gap-1.5 font-mono text-slate-300">
             <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
-            {userEmail || 'Sessão ativa'}
+            {userEmail || 'Acesso Direto · SST'}
           </span>
 
           {onGoToModels && (

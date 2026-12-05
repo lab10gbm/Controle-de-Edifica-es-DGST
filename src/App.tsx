@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useState, useEffect, useMemo, useRef } from 'react';
-import { Unsubscribe } from 'firebase/firestore';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { DocumentData, Query, QuerySnapshot, Unsubscribe } from 'firebase/firestore';
 import { BuildingNotification, FilterState } from './types';
 import { Header } from './components/Header';
 import { FilterBar } from './components/FilterBar';
@@ -8,7 +9,6 @@ import { RecordModal } from './components/RecordModal';
 import { AuthGate } from './components/AuthGate';
 import { ToastContainer, ToastMessage } from './components/Toast';
 import { LOCALIZACAO_LIST } from './data/initialData';
-import { DgstUser, getStoredSession, signOut as sessionSignOut } from './services/authSession';
 import { exportToCSV, calcularPrazoProcesso, resolveProcessStatusDisplay, formatCpfCnpj, extractProcessoNumero, parseProcessoE27, formatProcesso, formatProcessoNumeroAno, adicionarDiasAData } from './utils/helpers';
 import {
   cleanProcessLinkValue,
@@ -16,34 +16,25 @@ import {
   getRecordYearAndNumber,
   parseProcessLinkRef,
 } from './utils/processLinks';
-// Firebase Auth removido — autenticação via authSession.ts
+import { auth, firebaseConfig, isAuthorizedUser, signOutFirebase } from './firebase';
 import {
-  archiveCompletedMinutas,
-  batchImportFiscalizacoesToFirestore,
   batchImportNotificationsToFirestore,
-  checkIsDiretorAnalise,
-  clearAllFiscalizacoesInFirestore,
   clearYearNotificationsInFirestore,
-  createMinutaAndamento,
-  deleteMinutaAndamento,
-  deleteFiscalizacaoFromFirestore,
+  DEFAULT_OPERATOR_UID,
   deleteNotificationFromFirestore,
-  deleteTextTemplateFromFirestore,
   ensureUserProfile,
+  fetchNotificationsForYearOnce,
+  fetchYearBucketsOnce,
+  FirestoreDiagnosticReport,
   inferAnoExercicio,
+  runFirestoreDiagnostic,
   saveNotificationToFirestore,
-  saveFiscalizacaoToFirestore,
-  saveTextTemplateToFirestore,
-  subscribeToFiscalizacoes,
-  subscribeToMinutasAndamento,
   subscribeToNotificationsForYear,
-  subscribeToTextTemplates,
   subscribeToYearBuckets,
   syncDgstCorrelationToFirestore,
   updateHistoricoAndDetailsInFirestore,
-  updateMinutaDiretriz,
-  updateMinutaExecucaoEquipe,
-} from './services/neonApi';
+  WORKSPACE_ID,
+} from './services/firestoreNotifications';
 import {
   ShieldCheck,
   Trash2,
@@ -57,10 +48,33 @@ import {
   ArrowLeftRight,
   FileText,
   ClipboardList,
+  RefreshCw,
+  Stethoscope,
 } from 'lucide-react';
 import { FiscalizacaoRecord } from './types/fiscalizacao';
 import { ProcessTextTemplate } from './types/textTemplate';
 import { MinutaAndamentoItem } from './types/minuta';
+import {
+  batchImportFiscalizacoesToFirestore,
+  clearAllFiscalizacoesInFirestore,
+  deleteFiscalizacaoFromFirestore,
+  saveFiscalizacaoToFirestore,
+  subscribeToFiscalizacoes,
+} from './services/firestoreFiscalizacoes';
+import {
+  deleteTextTemplateFromFirestore,
+  saveTextTemplateToFirestore,
+  subscribeToTextTemplates,
+} from './services/firestoreTextTemplates';
+import {
+  archiveCompletedMinutas,
+  checkIsDiretorAnalise,
+  createMinutaAndamento,
+  deleteMinutaAndamento,
+  subscribeToMinutasAndamento,
+  updateMinutaDiretriz,
+  updateMinutaExecucaoEquipe,
+} from './services/firestoreMinutas';
 
 const PrintReportModal = lazy(() =>
   import('./components/PrintReportModal').then((m) => ({ default: m.PrintReportModal }))
@@ -105,6 +119,8 @@ const LazySectionFallback = (
 );
 
 const STORAGE_KEY = 'cbmerj_sst_notificacoes_v8_clean';
+// Login Google desativado e login via Bravo temporariamente desativado (altere para true para reativar o AuthGate do Bravo)
+export const AUTH_GATE_ENABLED = false;
 
 const normalizeLocationFilterValue = (loc?: string): string => {
   const clean = (loc || '')
@@ -130,9 +146,13 @@ const normalizeLocationFilterValue = (loc?: string): string => {
 export default function App() {
   // Auth State
   const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<DgstUser | null>(null);
-  const [sessionDisplayLabel, setSessionDisplayLabel] = useState<string | null>(null);
+  const [user, setUser] = useState<User | null>(null);
+  const [sessionDisplayLabel, setSessionDisplayLabel] = useState<string | null>(
+    AUTH_GATE_ENABLED ? null : 'Acesso Direto · SST 10º GBM'
+  );
   const [fatalError, setFatalError] = useState<Error | null>(null);
+  const effectiveUid = AUTH_GATE_ENABLED ? user?.uid || '' : DEFAULT_OPERATOR_UID;
+  const canAccessDatabase = authReady && (AUTH_GATE_ENABLED ? Boolean(user) : true);
 
   if (fatalError) {
     throw fatalError;
@@ -143,10 +163,20 @@ export default function App() {
   const [selectedYear, setSelectedYear] = useState<string>(currentYear);
   const [fiscalizacaoYear, setFiscalizacaoYear] = useState<string>(currentYear);
   const [remoteYears, setRemoteYears] = useState<string[]>([]);
+  const hasManualYearSelectionRef = useRef<boolean>(false);
+
+  const handleSelectNotificationYear = useCallback((year: string) => {
+    hasManualYearSelectionRef.current = true;
+    setSelectedYear(year);
+  }, []);
 
   // Cloud Notifications State
   const [notifications, setNotifications] = useState<BuildingNotification[]>([]);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [diagnosticReport, setDiagnosticReport] = useState<FirestoreDiagnosticReport | null>(null);
+  const [isRunningDiagnostic, setIsRunningDiagnostic] = useState<boolean>(false);
+  const [isForcingServerRead, setIsForcingServerRead] = useState<boolean>(false);
+  const [syncFallbackNote, setSyncFallbackNote] = useState<string | null>(null);
 
   // Fiscalizações / Notificações State (Módulo independente)
   const [fiscalizacoes, setFiscalizacoes] = useState<FiscalizacaoRecord[]>([]);
@@ -199,70 +229,184 @@ export default function App() {
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }, [fiscalizacoes, currentYear]);
 
-  // Verificar sessão armazenada na inicialização
+  // Monitor Firebase Authentication (desativado por ora quando AUTH_GATE_ENABLED = false)
   useEffect(() => {
-    const stored = getStoredSession();
-    if (stored) {
-      const label = stored.rg
-        ? `${stored.displayName ? `${stored.displayName} · ` : ''}RG ${stored.rg}`
-        : stored.email || stored.displayName || stored.uid;
-      setUser(stored);
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!AUTH_GATE_ENABLED) {
+        if (firebaseUser) {
+          await signOutFirebase().catch(() => {});
+        }
+        setUser(null);
+        setSessionDisplayLabel('Acesso Direto · SST 10º GBM');
+        setIsDiretorAnalise(true);
+        setAuthReady(true);
+        return;
+      }
+
+      if (!firebaseUser) {
+        setUser(null);
+        setSessionDisplayLabel(null);
+        setAuthReady(true);
+        setNotifications([]);
+        setRemoteYears([]);
+        setFiscalizacoes([]);
+        setHasActivatedNotificacoesTab(false);
+        setTextTemplates([]);
+        setHasActivatedModelosTab(false);
+        setMinutasAndamento([]);
+        setIsDiretorAnalise(false);
+        setDiagnosticReport(null);
+        setSyncFallbackNote(null);
+        return;
+      }
+
+      if (!isAuthorizedUser(firebaseUser)) {
+        await signOutFirebase().catch(() => {});
+        setUser(null);
+        setSessionDisplayLabel(null);
+        setAuthReady(true);
+        setNotifications([]);
+        setRemoteYears([]);
+        setIsDiretorAnalise(false);
+        return;
+      }
+
+      let bravoClaims: { rg?: string; name?: string; isAdmin?: boolean } | undefined;
+      try {
+        const tokenResult = await firebaseUser.getIdTokenResult();
+        const claims = tokenResult?.claims || {};
+        const isBravoSession = claims.bravoAuth === true && typeof claims.rg === 'string';
+
+        if (firebaseUser.providerData.length === 0 && !isBravoSession) {
+          await signOutFirebase().catch(() => {});
+          setUser(null);
+          setSessionDisplayLabel(null);
+          setAuthReady(true);
+          setNotifications([]);
+          setRemoteYears([]);
+          setIsDiretorAnalise(false);
+          return;
+        }
+
+        if (isBravoSession) {
+          bravoClaims = {
+            rg: String(claims.rg),
+            name: typeof claims.name === 'string' ? claims.name : undefined,
+            isAdmin: Boolean(claims.isAdmin),
+          };
+        }
+      } catch {
+        // fallback para dados básicos do usuário caso a leitura do token falhe momentaneamente
+      }
+
+      const label =
+        firebaseUser.email ||
+        (bravoClaims?.rg
+          ? `${bravoClaims.name ? `${bravoClaims.name} · ` : ''}RG ${bravoClaims.rg}`
+          : firebaseUser.displayName || firebaseUser.uid);
+
+      try {
+        await ensureUserProfile(firebaseUser, bravoClaims);
+      } catch (err) {
+        setUser(firebaseUser);
+        setSessionDisplayLabel(label);
+        setAuthReady(true);
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
+
+      const diretorFlag = await checkIsDiretorAnalise(
+        firebaseUser.uid,
+        firebaseUser.email,
+        firebaseUser.emailVerified,
+        bravoClaims
+      );
+
+      setIsDiretorAnalise(diretorFlag);
+      setUser(firebaseUser);
       setSessionDisplayLabel(label);
-      setIsDiretorAnalise(stored.isAdmin);
-    }
-    setAuthReady(true);
+      setAuthReady(true);
+    });
+
+    return () => unsubscribe();
   }, []);
 
-  // Callback chamado pelo AuthGate após login bem-sucedido
-  const handleLogin = useCallback((dgstUser: DgstUser) => {
-    const label = dgstUser.rg
-      ? `${dgstUser.displayName ? `${dgstUser.displayName} · ` : ''}RG ${dgstUser.rg}`
-      : dgstUser.email || dgstUser.displayName || dgstUser.uid;
-    setUser(dgstUser);
-    setSessionDisplayLabel(label);
-    setIsDiretorAnalise(dgstUser.isAdmin);
-  }, []);
-
-  // Listen to existing year buckets after auth is ready
+  // Listen to existing year buckets after initialization is ready
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!canAccessDatabase || !effectiveUid) return;
     let unsub: Unsubscribe | undefined;
     try {
-      unsub = subscribeToYearBuckets(user.uid, (years) => {
-        setRemoteYears(years);
-      });
+      unsub = subscribeToYearBuckets(
+        effectiveUid,
+        (years) => {
+          setRemoteYears(years);
+          if (years.length > 0 && !hasManualYearSelectionRef.current) {
+            setSelectedYear((prev) =>
+              prev !== 'TODOS' && !years.includes(prev) ? years[years.length - 1] : prev
+            );
+          }
+        },
+        (err) => {
+          setIsSyncing(false);
+          setFatalError(err);
+        }
+      );
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
     }
     return () => {
       unsub?.();
     };
-  }, [authReady, user]);
+  }, [canAccessDatabase, effectiveUid]);
 
-  // Listen to notifications for the selected year (or all discovered years) ONLY when authenticated
+  // Listen to notifications for the selected year (or all discovered years)
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!canAccessDatabase || !effectiveUid) return;
 
+    let cancelled = false;
     setIsSyncing(true);
+    setSyncFallbackNote(null);
     const unsubs: Unsubscribe[] = [];
     const recordsByYear = new Map<string, BuildingNotification[]>();
+    const serverConfirmedYears = new Set<string>();
 
     const targetYears =
       selectedYear === 'TODOS'
-        ? Array.from(new Set([...remoteYears, '2026', '2027', currentYear])).filter((y) =>
-            /^\d{4}$/.test(y)
+        ? Array.from(new Set([...remoteYears, '2024', '2025', '2026', '2027', currentYear])).filter(
+            (y) => /^\d{4}$/.test(y)
           )
         : [selectedYear];
 
+    const flushMerged = (markSynced: boolean) => {
+      if (cancelled) return;
+      const merged: BuildingNotification[] = [];
+      recordsByYear.forEach((arr) => merged.push(...arr));
+      setNotifications(merged);
+      if (markSynced) {
+        setIsSyncing(false);
+      }
+    };
+
     try {
       targetYears.forEach((yr) => {
-        const unsub = subscribeToNotificationsForYear(user.uid, yr, (items) => {
-          recordsByYear.set(yr, items);
-          const merged: BuildingNotification[] = [];
-          recordsByYear.forEach((arr) => merged.push(...arr));
-          setNotifications(merged);
-          setIsSyncing(false);
-        });
+        const unsub = subscribeToNotificationsForYear(
+          effectiveUid,
+          yr,
+          (items) => {
+            recordsByYear.set(yr, items);
+            flushMerged(true);
+          },
+          (err) => {
+            if (cancelled) return;
+            setIsSyncing(false);
+            setFatalError(err);
+          },
+          ({ fromCache }) => {
+            if (!fromCache) {
+              serverConfirmedYears.add(yr);
+            }
+          }
+        );
         unsubs.push(unsub);
       });
 
@@ -271,18 +415,62 @@ export default function App() {
         setIsSyncing(false);
       }
     } catch (err) {
+      setIsSyncing(false);
       setFatalError(err instanceof Error ? err : new Error(String(err)));
     }
 
+    // Se o stream onSnapshot demorar ou ficar preso em cache local vazio, força leitura direta do servidor uma única vez
+    const fallbackTimer = window.setTimeout(async () => {
+      if (cancelled) return;
+      const pendingYears = targetYears.filter((yr) => !serverConfirmedYears.has(yr));
+      if (pendingYears.length === 0) {
+        setIsSyncing(false);
+        return;
+      }
+
+      try {
+        const discoveredYears = await fetchYearBucketsOnce(effectiveUid, true).catch(() => []);
+        if (!cancelled && discoveredYears.length > 0) {
+          setRemoteYears((prev) =>
+            JSON.stringify(prev) === JSON.stringify(discoveredYears) ? prev : discoveredYears
+          );
+        }
+
+        const results = await Promise.all(
+          pendingYears.map(async (yr) => ({
+            yr,
+            items: await fetchNotificationsForYearOnce(effectiveUid, yr, true),
+          }))
+        );
+        if (cancelled) return;
+        for (const { yr, items } of results) {
+          if (!serverConfirmedYears.has(yr)) {
+            recordsByYear.set(yr, items);
+          }
+        }
+        flushMerged(true);
+      } catch (err) {
+        if (cancelled) return;
+        setIsSyncing(false);
+        setSyncFallbackNote(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível concluir a leitura direta do servidor.'
+        );
+      }
+    }, 1800);
+
     return () => {
+      cancelled = true;
+      window.clearTimeout(fallbackTimer);
       unsubs.forEach((u) => u());
     };
-  }, [authReady, user, selectedYear, remoteYears, currentYear]);
+  }, [canAccessDatabase, effectiveUid, selectedYear, remoteYears, currentYear]);
 
   // Aplica no Firestore os 2 ajustes solicitados do confronto (64442 -> DIR. DIVISÃO e cadastro 73456/2026)
   const hasAppliedOpen42FixRef = useRef(false);
   useEffect(() => {
-    if (!authReady || !user || isSyncing || notifications.length === 0) return;
+    if (!canAccessDatabase || !effectiveUid || isSyncing || notifications.length === 0) return;
     if (selectedYear !== '2026' && selectedYear !== 'TODOS') return;
     if (hasAppliedOpen42FixRef.current) return;
 
@@ -354,7 +542,7 @@ export default function App() {
             atualizadoEm: nowISO,
           };
           const yr64442 = inferAnoExercicio(rec64442, '2026');
-          await saveNotificationToFirestore(user.uid, updated64442, true, yr64442, yr64442);
+          await saveNotificationToFirestore(effectiveUid, updated64442, true, yr64442, yr64442);
           try {
             localStorage.setItem('cbmerj_sst_open42_64442_fixed', '1');
           } catch {
@@ -423,7 +611,7 @@ export default function App() {
             atualizadoEm: nowISO,
             anoExercicio: '2026',
           };
-          await saveNotificationToFirestore(user.uid, record73456, false, '2026');
+          await saveNotificationToFirestore(effectiveUid, record73456, false, '2026');
           try {
             localStorage.setItem('cbmerj_sst_open42_73456_created', '1');
           } catch {
@@ -448,12 +636,12 @@ export default function App() {
         );
       }
     })();
-  }, [authReady, user, isSyncing, notifications, selectedYear]);
+  }, [canAccessDatabase, effectiveUid, isSyncing, notifications, selectedYear]);
 
   // Sincronização idempotente de vínculos bidirecionais (PROCESSO ANTIGO <-> PROCESSO SEGUINTE) no Firestore
   const hasAppliedProcessLinksRef = useRef(false);
   useEffect(() => {
-    if (!authReady || !user || isSyncing || notifications.length === 0) return;
+    if (!canAccessDatabase || !effectiveUid || isSyncing || notifications.length === 0) return;
     if (selectedYear !== '2026' && selectedYear !== 'TODOS') return;
     if (hasAppliedProcessLinksRef.current) return;
 
@@ -481,7 +669,7 @@ export default function App() {
 
     (async () => {
       try {
-        const res = await syncDgstCorrelationToFirestore(user.uid, updates, [], selectedYear);
+        const res = await syncDgstCorrelationToFirestore(effectiveUid, updates, [], selectedYear);
         try {
           localStorage.setItem('cbmerj_sst_process_links_backfill_v1', '1');
         } catch {
@@ -503,7 +691,7 @@ export default function App() {
         );
       }
     })();
-  }, [authReady, user, isSyncing, notifications, selectedYear]);
+  }, [canAccessDatabase, effectiveUid, isSyncing, notifications, selectedYear]);
 
   // Filters State
   const defaultFilters: FilterState = {
@@ -529,66 +717,101 @@ export default function App() {
 
   // Assinatura global em tempo real de Fiscalizações / Notificações (com cache persistente local no Firestore)
   useEffect(() => {
-    if (authReady && user && !hasActivatedNotificacoesTab) {
+    if (canAccessDatabase && !hasActivatedNotificacoesTab) {
       setHasActivatedNotificacoesTab(true);
     }
-  }, [authReady, user, hasActivatedNotificacoesTab]);
+  }, [canAccessDatabase, hasActivatedNotificacoesTab]);
 
   useEffect(() => {
-    if (!authReady || !user || !hasActivatedNotificacoesTab) return;
+    if (!canAccessDatabase || !effectiveUid || !hasActivatedNotificacoesTab) return;
     setIsFiscalizacoesLoading(true);
     let unsub: Unsubscribe | undefined;
+    const safetyTimer = window.setTimeout(() => setIsFiscalizacoesLoading(false), 3500);
     try {
-      unsub = subscribeToFiscalizacoes(user.uid, (items) => {
-        setFiscalizacoes(items);
-        setIsFiscalizacoesLoading(false);
-      });
+      unsub = subscribeToFiscalizacoes(
+        effectiveUid,
+        (items) => {
+          window.clearTimeout(safetyTimer);
+          setFiscalizacoes(items);
+          setIsFiscalizacoesLoading(false);
+        },
+        (err) => {
+          window.clearTimeout(safetyTimer);
+          setIsFiscalizacoesLoading(false);
+          setFatalError(err);
+        }
+      );
     } catch (err) {
+      window.clearTimeout(safetyTimer);
       setIsFiscalizacoesLoading(false);
       setFatalError(err instanceof Error ? err : new Error(String(err)));
     }
     return () => {
+      window.clearTimeout(safetyTimer);
       unsub?.();
     };
-  }, [authReady, user, hasActivatedNotificacoesTab]);
+  }, [canAccessDatabase, effectiveUid, hasActivatedNotificacoesTab]);
 
   // Assinatura sob demanda dos Modelos de Textos salvos no Firestore
   useEffect(() => {
-    if (!authReady || !user || !hasActivatedModelosTab) return;
+    if (!canAccessDatabase || !effectiveUid || !hasActivatedModelosTab) return;
     setIsTextTemplatesLoading(true);
     let unsub: Unsubscribe | undefined;
+    const safetyTimer = window.setTimeout(() => setIsTextTemplatesLoading(false), 3500);
     try {
-      unsub = subscribeToTextTemplates(user.uid, (items) => {
-        setTextTemplates(items);
-        setIsTextTemplatesLoading(false);
-      });
+      unsub = subscribeToTextTemplates(
+        effectiveUid,
+        (items) => {
+          window.clearTimeout(safetyTimer);
+          setTextTemplates(items);
+          setIsTextTemplatesLoading(false);
+        },
+        (err) => {
+          window.clearTimeout(safetyTimer);
+          setIsTextTemplatesLoading(false);
+          setFatalError(err);
+        }
+      );
     } catch (err) {
+      window.clearTimeout(safetyTimer);
       setIsTextTemplatesLoading(false);
       setFatalError(err instanceof Error ? err : new Error(String(err)));
     }
     return () => {
+      window.clearTimeout(safetyTimer);
       unsub?.();
     };
-  }, [authReady, user, hasActivatedModelosTab]);
+  }, [canAccessDatabase, effectiveUid, hasActivatedModelosTab]);
 
   // Assinatura em tempo real do mural compartilhado "Minuta de Andamento"
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!canAccessDatabase) return;
     setIsMinutasLoading(true);
     let unsub: Unsubscribe | undefined;
+    const safetyTimer = window.setTimeout(() => setIsMinutasLoading(false), 3500);
     try {
-      unsub = subscribeToMinutasAndamento((items) => {
-        setMinutasAndamento(items);
-        setIsMinutasLoading(false);
-      });
+      unsub = subscribeToMinutasAndamento(
+        (items) => {
+          window.clearTimeout(safetyTimer);
+          setMinutasAndamento(items);
+          setIsMinutasLoading(false);
+        },
+        (err) => {
+          window.clearTimeout(safetyTimer);
+          setIsMinutasLoading(false);
+          console.error('Falha ao assinar Minuta de Andamento:', err);
+        }
+      );
     } catch (err) {
+      window.clearTimeout(safetyTimer);
       setIsMinutasLoading(false);
       console.error('Falha ao assinar Minuta de Andamento:', err);
     }
     return () => {
+      window.clearTimeout(safetyTimer);
       unsub?.();
     };
-  }, [authReady, user]);
+  }, [canAccessDatabase]);
 
   const minutasPendentesCount = useMemo(
     () => minutasAndamento.filter((m) => !m.arquivado && m.statusExecucao === 'PENDENTE').length,
@@ -842,6 +1065,8 @@ export default function App() {
 
   const latestActionContextRef = useRef({
     user,
+    effectiveUid,
+    canAccessDatabase,
     selectedYear,
     currentYear,
     notifications,
@@ -849,6 +1074,8 @@ export default function App() {
   });
   latestActionContextRef.current = {
     user,
+    effectiveUid,
+    canAccessDatabase,
     selectedYear,
     currentYear,
     notifications,
@@ -897,12 +1124,12 @@ export default function App() {
   );
 
   const handleSaveRecord = async (record: BuildingNotification, isEditing: boolean) => {
-    if (!user) return;
+    if (!canAccessDatabase || !effectiveUid) return;
     const fallbackYear = selectedYear === 'TODOS' ? currentYear : selectedYear;
     const prevYear = editingRecord ? inferAnoExercicio(editingRecord, fallbackYear) : undefined;
     try {
       const saved = await saveNotificationToFirestore(
-        user.uid,
+        effectiveUid,
         record,
         isEditing,
         fallbackYear,
@@ -977,7 +1204,7 @@ export default function App() {
       }
 
       if (reciprocalUpdates.length > 0) {
-        await syncDgstCorrelationToFirestore(user.uid, reciprocalUpdates, [], fallbackYear);
+        await syncDgstCorrelationToFirestore(effectiveUid, reciprocalUpdates, [], fallbackYear);
       }
 
       if (selectedYear !== 'TODOS' && saved.anoExercicio && saved.anoExercicio !== selectedYear) {
@@ -1002,9 +1229,14 @@ export default function App() {
   };
 
   const handleAddQuickNote = useCallback(async (id: string, noteText: string, author: string) => {
-    const { user: currentUser, notifications: currentNotifs, selectedYear: selYear, currentYear: curYear } =
-      latestActionContextRef.current;
-    if (!currentUser) return;
+    const {
+      effectiveUid: activeUid,
+      canAccessDatabase: activeAccess,
+      notifications: currentNotifs,
+      selectedYear: selYear,
+      currentYear: curYear,
+    } = latestActionContextRef.current;
+    if (!activeAccess || !activeUid) return;
     const target = currentNotifs.find((n) => n.id === id);
     if (!target) return;
 
@@ -1020,7 +1252,7 @@ export default function App() {
     const fallbackYear = selYear === 'TODOS' ? curYear : selYear;
 
     try {
-      await updateHistoricoAndDetailsInFirestore(currentUser.uid, target, newHistorico, fallbackYear);
+      await updateHistoricoAndDetailsInFirestore(activeUid, target, newHistorico, fallbackYear);
       addToast('success', 'Despacho salvo no Firestore!', 'Novo evento gravado na linha do tempo do processo.');
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
@@ -1046,7 +1278,7 @@ export default function App() {
   };
 
   const handleImportCsv = async (items: BuildingNotification[], replaceExisting: boolean) => {
-    if (!user) return;
+    if (!canAccessDatabase || !effectiveUid) return;
     if (items.length > 10) {
       addToast(
         'info',
@@ -1056,7 +1288,7 @@ export default function App() {
     }
     try {
       const result = await batchImportNotificationsToFirestore(
-        user.uid,
+        effectiveUid,
         items,
         replaceExisting,
         selectedYear,
@@ -1086,9 +1318,9 @@ export default function App() {
     creates: BuildingNotification[],
     onProgress: (completed: number, total: number) => void
   ) => {
-    if (!user) return;
+    if (!canAccessDatabase || !effectiveUid) return;
     const result = await syncDgstCorrelationToFirestore(
-      user.uid,
+      effectiveUid,
       updates,
       creates,
       selectedYear,
@@ -1111,11 +1343,11 @@ export default function App() {
   };
 
   const handleMigrateLocalToFirestore = async () => {
-    if (!user || legacyLocalRecords.length === 0) return;
+    if (!canAccessDatabase || !effectiveUid || legacyLocalRecords.length === 0) return;
     setIsMigratingLocal(true);
     try {
       const result = await batchImportNotificationsToFirestore(
-        user.uid,
+        effectiveUid,
         legacyLocalRecords,
         false,
         selectedYear,
@@ -1150,7 +1382,7 @@ export default function App() {
   }, []);
 
   const executeDeleteSingleRecord = async () => {
-    if (!user || !deletingRecord || isDeletingSingle) return;
+    if (!canAccessDatabase || !effectiveUid || !deletingRecord || isDeletingSingle) return;
     setIsDeletingSingle(true);
     const target = deletingRecord;
     const fallbackYear = selectedYear === 'TODOS' ? currentYear : selectedYear;
@@ -1160,7 +1392,7 @@ export default function App() {
     );
 
     try {
-      await deleteNotificationFromFirestore(user.uid, target, fallbackYear);
+      await deleteNotificationFromFirestore(effectiveUid, target, fallbackYear);
       if (target.numero === 73456 || extractProcessoNumero(target.processo) === 73456) {
         try {
           localStorage.setItem('cbmerj_sst_open42_73456_created', '1');
@@ -1193,7 +1425,7 @@ export default function App() {
   };
 
   const executeClearAllData = async () => {
-    if (!user) return;
+    if (!canAccessDatabase || !effectiveUid) return;
     setIsClearingRemote(true);
     const yearsToClear =
       selectedYear === 'TODOS'
@@ -1201,7 +1433,7 @@ export default function App() {
         : [selectedYear];
 
     try {
-      const deletedCount = await clearYearNotificationsInFirestore(user.uid, yearsToClear);
+      const deletedCount = await clearYearNotificationsInFirestore(effectiveUid, yearsToClear);
       setFilters(defaultFilters);
       setEditingRecord(null);
       setSinglePrintRecord(null);
@@ -1228,13 +1460,17 @@ export default function App() {
   };
 
   const handleUpdateNotification = useCallback(async (updated: BuildingNotification) => {
-    const { user: currentUser, selectedYear: selYear, currentYear: curYear } =
-      latestActionContextRef.current;
-    if (!currentUser) return;
+    const {
+      effectiveUid: activeUid,
+      canAccessDatabase: activeAccess,
+      selectedYear: selYear,
+      currentYear: curYear,
+    } = latestActionContextRef.current;
+    if (!activeAccess || !activeUid) return;
     const fallbackYear = selYear === 'TODOS' ? curYear : selYear;
     const prevYear = inferAnoExercicio(updated, fallbackYear);
     try {
-      await saveNotificationToFirestore(currentUser.uid, updated, true, fallbackYear, prevYear);
+      await saveNotificationToFirestore(activeUid, updated, true, fallbackYear, prevYear);
       addToast(
         'success',
         'Processo atualizado no Firestore!',
@@ -1247,61 +1483,230 @@ export default function App() {
 
   const handleSignOut = async () => {
     try {
-      await sessionSignOut();
-      setUser(null);
-      setSessionDisplayLabel(null);
-      setNotifications([]);
-      setRemoteYears([]);
-      setFiscalizacoes([]);
-      setTextTemplates([]);
-      setMinutasAndamento([]);
-      setIsDiretorAnalise(false);
+      await signOutFirebase();
     } catch (err) {
       console.error('Erro ao sair:', err);
     }
   };
 
-  // ── Exportar Backup Completo ──────────────────────────────────────────────
+  // ── Diagnóstico e Leitura Direta do Servidor ─────────────────────────────
+  const handleForceServerRefresh = useCallback(async () => {
+    if (!canAccessDatabase || !effectiveUid || isForcingServerRead) return;
+    setIsForcingServerRead(true);
+    setSyncFallbackNote(null);
+    try {
+      const discovered = await fetchYearBucketsOnce(effectiveUid, true);
+      setRemoteYears(discovered);
+
+      const targetYears =
+        selectedYear === 'TODOS'
+          ? Array.from(new Set([...discovered, '2024', '2025', '2026', '2027', currentYear])).filter(
+              (y) => /^\d{4}$/.test(y)
+            )
+          : [selectedYear];
+
+      const perYear = await Promise.all(
+        targetYears.map((yr) => fetchNotificationsForYearOnce(effectiveUid, yr, true))
+      );
+      const merged = perYear.flat();
+      setNotifications(merged);
+      setIsSyncing(false);
+
+      if (merged.length > 0) {
+        addToast(
+          'success',
+          'Dados carregados do servidor!',
+          `${merged.length} processo(s) recebido(s) diretamente do Firestore.`
+        );
+      } else {
+        addToast(
+          'info',
+          'Consulta ao servidor concluída',
+          `0 processos encontrados no espaço compartilhado (${WORKSPACE_ID}) em ${selectedYear === 'TODOS' ? 'todos os anos' : selectedYear}.`
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setSyncFallbackNote(msg);
+      setIsSyncing(false);
+      addToast('warning', 'Erro na leitura direta', msg);
+    } finally {
+      setIsForcingServerRead(false);
+    }
+  }, [canAccessDatabase, effectiveUid, isForcingServerRead, selectedYear, currentYear, addToast]);
+
+  const handleRunDiagnostic = useCallback(async () => {
+    if (!canAccessDatabase || !effectiveUid || isRunningDiagnostic) return;
+    setIsRunningDiagnostic(true);
+    try {
+      const report = await runFirestoreDiagnostic(
+        effectiveUid,
+        AUTH_GATE_ENABLED ? isDiretorAnalise : true
+      );
+      setDiagnosticReport(report);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setSyncFallbackNote(msg);
+      addToast('warning', 'Falha ao diagnosticar Firestore', msg);
+    } finally {
+      setIsRunningDiagnostic(false);
+    }
+  }, [canAccessDatabase, effectiveUid, isRunningDiagnostic, isDiretorAnalise, addToast]);
+
+  // ── Exportar Backup Completo (100% do Firestore) ──────────────────────────
   const [isExportingBackup, setIsExportingBackup] = useState(false);
 
   const handleExportBackup = useCallback(async () => {
-    if (isExportingBackup) return;
+    if (isExportingBackup || !canAccessDatabase || !effectiveUid) return;
     setIsExportingBackup(true);
     try {
-      const { getDocs, collection } = await import('firebase/firestore');
+      const {
+        getDocs,
+        getDocsFromServer,
+        getDoc,
+        getDocFromServer,
+        doc,
+        collection,
+        query,
+        where,
+      } = await import('firebase/firestore');
       const { db } = await import('./firebase');
-      const uid = user?.uid ?? 'desconhecido';
+      const uid = effectiveUid;
 
-      // Buscar dados que ainda não estão em memória (textTemplates e minutas
-      // podem estar vazios se o usuário não visitou aquela aba)
+      const safeGetDocs = async (
+        q: Query<DocumentData, DocumentData>
+      ): Promise<QuerySnapshot<DocumentData, DocumentData>> => {
+        try {
+          return await getDocsFromServer(q);
+        } catch {
+          return await getDocs(q);
+        }
+      };
+
+      let workspaceProfile: Record<string, unknown> | null = null;
+      try {
+        const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
+        const wsSnap = await getDocFromServer(wsRef).catch(() => getDoc(wsRef));
+        if (wsSnap.exists()) {
+          workspaceProfile = { id: wsSnap.id, ...wsSnap.data() };
+        }
+      } catch {
+        // segue sem perfil de workspace se indisponível
+      }
+
+      let userProfile: Record<string, unknown> | null = null;
+      if (user && user.uid === uid) {
+        try {
+          const userRef = doc(db, 'users', uid);
+          const userSnap = await getDocFromServer(userRef).catch(() => getDoc(userRef));
+          if (userSnap.exists()) {
+            userProfile = { id: userSnap.id, ...userSnap.data() };
+          }
+        } catch {
+          // segue sem perfil se indisponível
+        }
+      }
+
+      let allYears: string[] = [];
+      let allNotifications: BuildingNotification[] = notifications;
+      try {
+        const yearsSnap = await safeGetDocs(
+          query(collection(db, 'workspaces', WORKSPACE_ID, 'years'), where('scope', '==', WORKSPACE_ID))
+        );
+        allYears = yearsSnap.docs
+          .map((d) => String(d.data()?.year || d.id))
+          .filter((y) => /^\d{4}$/.test(y))
+          .sort();
+
+        const yearsToScan = Array.from(
+          new Set([...allYears, '2024', '2025', '2026', '2027', currentYear])
+        )
+          .filter((y) => /^\d{4}$/.test(y))
+          .sort();
+
+        const perYear = await Promise.all(
+          yearsToScan.map(async (yearId) => {
+            const snap = await safeGetDocs(
+              query(
+                collection(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications'),
+                where('scope', '==', WORKSPACE_ID)
+              )
+            );
+            return snap.docs.map(
+              (d) => ({ id: d.id, anoExercicio: yearId, ...d.data() } as BuildingNotification)
+            );
+          })
+        );
+        allNotifications = perYear.flat();
+        const yearsWithDocs = Array.from(
+          new Set([
+            ...allYears,
+            ...allNotifications
+              .map((n) => String(n.anoExercicio || ''))
+              .filter((y) => /^\d{4}$/.test(y)),
+          ])
+        ).sort();
+        allYears = yearsWithDocs;
+      } catch {
+        // usa o que tem em memória se falhar
+      }
+
+      let allFiscalizacoes = fiscalizacoes;
+      try {
+        const snap = await safeGetDocs(
+          query(
+            collection(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes'),
+            where('scope', '==', WORKSPACE_ID)
+          )
+        );
+        allFiscalizacoes = snap.docs.map((d) => ({ id: d.id, ...d.data() } as FiscalizacaoRecord));
+      } catch {
+        // usa o que tem em memória
+      }
+
       let allTextTemplates = textTemplates;
+      try {
+        const snap = await safeGetDocs(
+          query(
+            collection(db, 'workspaces', WORKSPACE_ID, 'textTemplates'),
+            where('scope', '==', WORKSPACE_ID)
+          )
+        );
+        allTextTemplates = snap.docs.map((d) => ({ id: d.id, ...d.data() } as ProcessTextTemplate));
+      } catch {
+        // usa o que tem em memória
+      }
+
       let allMinutas = minutasAndamento;
       try {
-        if (allTextTemplates.length === 0) {
-          const snap = await getDocs(collection(db, 'users', uid, 'textTemplates'));
-          allTextTemplates = snap.docs.map((d) => ({ id: d.id, ...d.data() } as any));
-        }
-      } catch { /* usa o que tem em memória */ }
-      try {
-        if (allMinutas.length === 0) {
-          const snap = await getDocs(collection(db, 'minutasAndamento'));
-          allMinutas = snap.docs.map((d) => ({ id: d.id, ...d.data() } as any));
-        }
-      } catch { /* usa o que tem em memória */ }
+        const snap = await safeGetDocs(
+          query(collection(db, 'minutasAndamento'), where('scope', '==', WORKSPACE_ID))
+        );
+        allMinutas = snap.docs.map((d) => ({ id: d.id, ...d.data() } as MinutaAndamentoItem));
+      } catch {
+        // usa o que tem em memória
+      }
 
       const backup = {
         exportadoEm: new Date().toISOString(),
-        versao: '1.0',
+        versao: '2.0',
+        workspaceId: WORKSPACE_ID,
+        databaseId: firebaseConfig.firestoreDatabaseId,
+        projectId: firebaseConfig.projectId,
         uid,
         email: user?.email ?? null,
+        years: allYears,
+        workspaceProfile,
+        userProfile,
         totais: {
-          notifications: notifications.length,
-          fiscalizacoes: fiscalizacoes.length,
+          years: allYears.length,
+          notifications: allNotifications.length,
+          fiscalizacoes: allFiscalizacoes.length,
           textTemplates: allTextTemplates.length,
           minutasAndamento: allMinutas.length,
         },
-        notifications,
-        fiscalizacoes,
+        notifications: allNotifications,
+        fiscalizacoes: allFiscalizacoes,
         textTemplates: allTextTemplates,
         minutasAndamento: allMinutas,
       };
@@ -1320,15 +1725,26 @@ export default function App() {
 
       addToast(
         'success',
-        'Backup exportado',
-        `${backup.totais.notifications} processos · ${backup.totais.fiscalizacoes} fiscalizações · ${backup.totais.textTemplates} modelos · ${backup.totais.minutasAndamento} minutas`
+        'Backup completo exportado',
+        `${backup.totais.notifications} processos (${allYears.length} anos) · ${backup.totais.fiscalizacoes} fiscalizações · ${backup.totais.textTemplates} modelos · ${backup.totais.minutasAndamento} minutas`
       );
     } catch (err: any) {
       addToast('warning', 'Erro ao exportar', err?.message ?? 'Falha desconhecida.');
     } finally {
       setIsExportingBackup(false);
     }
-  }, [isExportingBackup, user, notifications, fiscalizacoes, textTemplates, minutasAndamento]);
+  }, [
+    isExportingBackup,
+    canAccessDatabase,
+    effectiveUid,
+    user,
+    currentYear,
+    notifications,
+    fiscalizacoes,
+    textTemplates,
+    minutasAndamento,
+    addToast,
+  ]);
 
   // Loading auth screen
   if (!authReady) {
@@ -1342,11 +1758,10 @@ export default function App() {
     );
   }
 
-  // Google Sign-In Gate
-  if (!user) {
+  // Bravo Sign-In Gate (desativado temporariamente quando AUTH_GATE_ENABLED = false)
+  if (AUTH_GATE_ENABLED && !user) {
     return (
       <AuthGate
-        onLogin={handleLogin}
         onError={(msg) => addToast('warning', 'Autenticação necessária', msg)}
       />
     );
@@ -1359,8 +1774,10 @@ export default function App() {
         <Header
           notifications={notifications}
           fiscalizacoes={fiscalizacoes}
-          userEmail={sessionDisplayLabel || user.email || user.displayName || user.uid}
-          onSignOut={handleSignOut}
+          userEmail={
+            sessionDisplayLabel || user?.email || user?.displayName || 'Acesso Direto · SST 10º GBM'
+          }
+          onSignOut={AUTH_GATE_ENABLED ? handleSignOut : undefined}
           selectedYear={activeView === 'notificacoes' ? fiscalizacaoYear : selectedYear}
           availableYears={
             activeView === 'notificacoes' ? availableFiscalizacaoYears : availableYears
@@ -1369,7 +1786,7 @@ export default function App() {
             activeView === 'notificacoes'
               ? setFiscalizacaoYear
               : !(activeView === 'relatorios' && reportModality === 'fiscalizacao')
-              ? setSelectedYear
+              ? handleSelectNotificationYear
               : undefined
           }
           yearScopeHint={
@@ -1533,6 +1950,151 @@ export default function App() {
 
         {activeView === 'listagem' ? (
           <>
+            {notifications.length === 0 && (
+              <div
+                className={`border rounded-xl p-4 shadow-xs space-y-3 ${
+                  isSyncing
+                    ? 'bg-blue-50 border-blue-200 text-blue-950'
+                    : 'bg-amber-50 border-amber-200 text-amber-950'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    {isSyncing ? (
+                      <Loader2 className="w-5 h-5 text-blue-700 animate-spin shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                    )}
+                    <div className="text-xs space-y-1">
+                      <p className="font-bold text-sm">
+                        {isSyncing
+                          ? `Consultando processos no Firestore (${selectedYear === 'TODOS' ? 'Todos os Anos' : selectedYear})...`
+                          : `Nenhum processo encontrado no Firestore para o exercício selecionado (${selectedYear === 'TODOS' ? 'Todos os Anos' : selectedYear})`}
+                      </p>
+                      <p className="opacity-90">
+                        Projeto: <code className="bg-white/80 px-1.5 py-0.5 rounded border border-slate-200 font-mono">{firebaseConfig.projectId}</code>{' '}
+                        · Banco: <code className="bg-white/80 px-1.5 py-0.5 rounded border border-slate-200 font-mono">{firebaseConfig.firestoreDatabaseId}</code>{' '}
+                        · Espaço: <code className="bg-white/80 px-1.5 py-0.5 rounded border border-slate-200 font-mono">{WORKSPACE_ID}</code>{' '}
+                        · Operador:{' '}
+                        <strong className="font-mono">
+                          {sessionDisplayLabel || user?.email || effectiveUid}
+                        </strong>
+                      </p>
+                      <p className="opacity-90">
+                        Exercícios no espaço compartilhado: <strong>{remoteYears.length > 0 ? remoteYears.join(', ') : 'nenhum'}</strong>{' '}
+                        · Fiscalizações: <strong>{fiscalizacoes.length}</strong>{' '}
+                        · Minutas compartilhadas: <strong>{minutasAndamento.length}</strong>
+                      </p>
+                      {!isSyncing && (
+                        <p className="font-semibold text-amber-900">
+                          Nenhum processo cadastrado para o exercício selecionado no espaço compartilhado ({WORKSPACE_ID}). Selecione outro exercício no cabeçalho ou clique em &quot;Ler Direto do Servidor&quot;.
+                        </p>
+                      )}
+                      {syncFallbackNote && (
+                        <p className="font-mono text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded px-2 py-1">
+                          {syncFallbackNote}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => void handleForceServerRefresh()}
+                      disabled={isForcingServerRead}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-slate-800 hover:bg-slate-900 disabled:opacity-60 rounded-lg shadow-2xs transition-colors cursor-pointer"
+                    >
+                      {isForcingServerRead ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      <span>Ler Direto do Servidor</span>
+                    </button>
+                    {selectedYear !== 'TODOS' && (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectNotificationYear('TODOS')}
+                        className="px-3 py-1.5 text-xs font-bold text-white bg-amber-700 hover:bg-amber-800 rounded-lg shadow-2xs transition-colors cursor-pointer"
+                      >
+                        Buscar em Todos os Anos
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleRunDiagnostic()}
+                      disabled={isRunningDiagnostic}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                    >
+                      {isRunningDiagnostic ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Stethoscope className="w-3.5 h-3.5" />
+                      )}
+                      <span>Diagnosticar Banco</span>
+                    </button>
+                    {AUTH_GATE_ENABLED && (
+                      <button
+                        type="button"
+                        onClick={handleSignOut}
+                        className="px-3 py-1.5 text-xs font-semibold text-amber-900 bg-white hover:bg-amber-100 border border-amber-300 rounded-lg transition-colors cursor-pointer"
+                      >
+                        Trocar Conta
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {diagnosticReport && (
+                  <div className="bg-white/90 border border-slate-200 rounded-lg p-3 text-xs text-slate-700 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
+                      <span className="font-bold text-slate-900">
+                        Diagnóstico Direto do Servidor ({diagnosticReport.checkedAt})
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-500">
+                        Operador {diagnosticReport.uid}:{' '}
+                        {diagnosticReport.userDocError
+                          ? `ERRO (${diagnosticReport.userDocError})`
+                          : diagnosticReport.userDocExists
+                            ? 'Perfil ativo'
+                            : 'Acesso direto (sem login)'}
+                        {diagnosticReport.bravoRg54444Exists === true
+                          ? ' · Atenção: existe cadastro em users/rg:54444'
+                          : ''}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                      {diagnosticReport.checks.map((chk) => (
+                        <div
+                          key={chk.path}
+                          className={`rounded border px-2.5 py-1.5 ${
+                            chk.error
+                              ? 'bg-rose-50 border-rose-200 text-rose-900'
+                              : chk.count > 0
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                                : 'bg-slate-50 border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 font-semibold">
+                            <span>{chk.label}</span>
+                            <span className="font-mono">{chk.error ? 'ERRO' : chk.count}</span>
+                          </div>
+                          <div className="font-mono text-[10px] opacity-75 truncate" title={chk.path}>
+                            {chk.path}
+                          </div>
+                          {chk.error && (
+                            <div className="text-[10px] text-rose-700 mt-1 break-all">
+                              {chk.error}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Filter Bar */}
             <FilterBar
               filters={filters}
@@ -1667,9 +2229,9 @@ export default function App() {
                   isLoading={isFiscalizacoesLoading}
                   onOpenFiscalizacoesTab={() => setActiveView('notificacoes')}
                   onSaveRecord={async (rec, isEditing) => {
-                    if (!user) return;
+                    if (!canAccessDatabase || !effectiveUid) return;
                     try {
-                      await saveFiscalizacaoToFirestore(user.uid, rec, isEditing);
+                      await saveFiscalizacaoToFirestore(effectiveUid, rec, isEditing);
                       addToast(
                         'success',
                         isEditing ? 'Fiscalização atualizada!' : 'Fiscalização cadastrada!',
@@ -1691,17 +2253,17 @@ export default function App() {
               notifications={notifications}
               fiscalizacoes={fiscalizacoes}
               onSaveTemplate={async (tpl) => {
-                if (!user) return;
+                if (!canAccessDatabase || !effectiveUid) return;
                 try {
-                  await saveTextTemplateToFirestore(user.uid, tpl);
+                  await saveTextTemplateToFirestore(effectiveUid, tpl);
                 } catch (err) {
                   setFatalError(err instanceof Error ? err : new Error(String(err)));
                 }
               }}
               onDeleteTemplate={async (tplId) => {
-                if (!user) return;
+                if (!canAccessDatabase || !effectiveUid) return;
                 try {
-                  await deleteTextTemplateFromFirestore(user.uid, tplId);
+                  await deleteTextTemplateFromFirestore(effectiveUid, tplId);
                 } catch (err) {
                   setFatalError(err instanceof Error ? err : new Error(String(err)));
                 }
@@ -1714,15 +2276,17 @@ export default function App() {
             <MinutaAndamentoWorkspace
               items={minutasAndamento}
               isLoading={isMinutasLoading}
-              isDiretorAnalise={isDiretorAnalise}
-              currentUserUid={user.uid}
-              currentUserLabel={sessionDisplayLabel || user.email || user.displayName || 'Equipe SST'}
+              isDiretorAnalise={AUTH_GATE_ENABLED ? isDiretorAnalise : true}
+              currentUserUid={effectiveUid}
+              currentUserLabel={
+                sessionDisplayLabel || user?.email || user?.displayName || 'Acesso Direto · SST 10º GBM'
+              }
               notifications={notifications}
               onCreateMinuta={async (input) => {
-                if (!user) return;
+                if (!canAccessDatabase || !effectiveUid) return;
                 await createMinutaAndamento(
-                  user.uid,
-                  sessionDisplayLabel || user.email || user.displayName || 'Diretor de Análise',
+                  effectiveUid,
+                  sessionDisplayLabel || user?.email || user?.displayName || 'Diretor de Análise',
                   input
                 );
               }}
@@ -1830,9 +2394,9 @@ export default function App() {
               selectedYear={fiscalizacaoYear}
               onSelectYear={setFiscalizacaoYear}
               onSaveRecord={async (rec, isEditing) => {
-                if (!user) return;
+                if (!canAccessDatabase || !effectiveUid) return;
                 try {
-                  await saveFiscalizacaoToFirestore(user.uid, rec, isEditing);
+                  await saveFiscalizacaoToFirestore(effectiveUid, rec, isEditing);
                   addToast(
                     'success',
                     isEditing ? 'Notificação atualizada!' : 'Notificação cadastrada!',
@@ -1843,19 +2407,19 @@ export default function App() {
                 }
               }}
               onDeleteRecord={async (recId) => {
-                if (!user) return;
+                if (!canAccessDatabase || !effectiveUid) return;
                 try {
-                  await deleteFiscalizacaoFromFirestore(user.uid, recId);
+                  await deleteFiscalizacaoFromFirestore(effectiveUid, recId);
                 } catch (err) {
                   setFatalError(err instanceof Error ? err : new Error(String(err)));
                 }
               }}
               onBatchImport={async (items, replaceExisting, onProgress) => {
-                if (!user) return 0;
+                if (!canAccessDatabase || !effectiveUid) return 0;
                 try {
                   const existingIds = new Set(fiscalizacoes.map((f) => f.id));
                   return await batchImportFiscalizacoesToFirestore(
-                    user.uid,
+                    effectiveUid,
                     items,
                     replaceExisting,
                     existingIds,
@@ -1867,9 +2431,9 @@ export default function App() {
                 }
               }}
               onClearAll={async () => {
-                if (!user) return 0;
+                if (!canAccessDatabase || !effectiveUid) return 0;
                 try {
-                  return await clearAllFiscalizacoesInFirestore(user.uid);
+                  return await clearAllFiscalizacoesInFirestore(effectiveUid);
                 } catch (err) {
                   setFatalError(err instanceof Error ? err : new Error(String(err)));
                   return 0;

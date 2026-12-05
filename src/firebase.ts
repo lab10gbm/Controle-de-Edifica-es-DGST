@@ -1,11 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
-  GoogleAuthProvider,
-  sendEmailVerification,
   signInWithCustomToken,
-  signInWithEmailAndPassword,
-  signInWithPopup,
   signOut,
   User,
 } from 'firebase/auth';
@@ -22,51 +18,47 @@ import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
+const configuredDatabaseId =
+  firebaseConfig.firestoreDatabaseId && firebaseConfig.firestoreDatabaseId !== '(default)'
+    ? firebaseConfig.firestoreDatabaseId
+    : undefined;
+
 let dbInstance: Firestore;
 try {
-  dbInstance = initializeFirestore(
-    app,
-    {
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager(),
-      }),
-      experimentalAutoDetectLongPolling: true,
-    },
-    firebaseConfig.firestoreDatabaseId
-  );
+  dbInstance = configuredDatabaseId
+    ? initializeFirestore(
+        app,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+          experimentalAutoDetectLongPolling: true,
+        },
+        configuredDatabaseId
+      )
+    : initializeFirestore(app, {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+        experimentalAutoDetectLongPolling: true,
+      });
 } catch {
-  dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  dbInstance = configuredDatabaseId
+    ? getFirestore(app, configuredDatabaseId)
+    : getFirestore(app);
 }
 
-export const ADMIN_EMAIL = 'sst10gbm@gmail.com';
-
-export const AUTHORIZED_EMAILS = [
-  'sst10gbm@gmail.com',
-  'mrblous@gmail.com',
-  'lab.10gbm@gmail.com',
-] as const;
-
-export function isAuthorizedEmail(email: string | null | undefined): boolean {
-  if (!email) return false;
-  const normalized = email.trim().toLowerCase();
-  return (AUTHORIZED_EMAILS as readonly string[]).includes(normalized);
-}
-
+// Login Google desativado: apenas sessões via Custom Token do Bravo são aceitas quando o gate estiver ativo
 export function isAuthorizedUser(user: User | null | undefined): boolean {
   if (!user || user.isAnonymous) return false;
-  // Usuários autenticados via custom token do Bravo não possuem providerData/email padrão
   if (user.providerData.length === 0) {
     return Boolean(user.uid);
   }
-  return Boolean(user.email && user.emailVerified && isAuthorizedEmail(user.email));
+  return false;
 }
 
 export const db = dbInstance;
 export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({
-  prompt: 'select_account',
-});
 
 export enum OperationType {
   CREATE = 'create',
@@ -130,71 +122,6 @@ export async function testConnection(): Promise<void> {
   }
 }
 
-let activeSignInPromise: Promise<User> | null = null;
-
-export async function signInWithGoogle(): Promise<User> {
-  if (activeSignInPromise) {
-    return activeSignInPromise;
-  }
-  activeSignInPromise = signInWithPopup(auth, googleProvider)
-    .then(async (result) => {
-      if (!isAuthorizedEmail(result.user.email)) {
-        await signOut(auth);
-        const err = new Error(
-          `O e-mail "${result.user.email || ''}" não está autorizado para acesso ao sistema.`
-        ) as Error & { code?: string };
-        err.code = 'auth/unauthorized-email';
-        throw err;
-      }
-      if (!isAuthorizedUser(result.user)) {
-        await signOut(auth);
-        const err = new Error(
-          'Esta conta Google não possui e-mail verificado para acesso ao sistema.'
-        ) as Error & { code?: string };
-        err.code = 'auth/unverified-email';
-        throw err;
-      }
-      return result.user;
-    })
-    .finally(() => {
-      activeSignInPromise = null;
-    });
-  return activeSignInPromise;
-}
-
-export async function signInWithEmail(email: string, password: string): Promise<User> {
-  const cleanEmail = email.trim().toLowerCase();
-  if (!cleanEmail || !password) {
-    const err = new Error('Informe o e-mail e a senha.') as Error & { code?: string };
-    err.code = 'auth/missing-fields';
-    throw err;
-  }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-    const err = new Error('Formato de e-mail inválido.') as Error & { code?: string };
-    err.code = 'auth/invalid-email';
-    throw err;
-  }
-  if (!isAuthorizedEmail(cleanEmail)) {
-    const err = new Error(
-      `O e-mail "${cleanEmail}" não está autorizado para acesso ao sistema.`
-    ) as Error & { code?: string };
-    err.code = 'auth/unauthorized-email';
-    throw err;
-  }
-
-  const result = await signInWithEmailAndPassword(auth, cleanEmail, password);
-  if (!result.user.emailVerified) {
-    await sendEmailVerification(result.user).catch(() => {});
-    await signOut(auth);
-    const err = new Error(
-      `E-mail ainda não verificado. Um link de confirmação foi enviado para ${cleanEmail}, ou acesse diretamente pelo botão "Entrar com Conta Google".`
-    ) as Error & { code?: string };
-    err.code = 'auth/unverified-email';
-    throw err;
-  }
-  return result.user;
-}
-
 export interface BravoAuthResult {
   user: User;
   rg: string;
@@ -250,7 +177,7 @@ export async function signInWithBravoRg(rg: string, password: string): Promise<B
   if (!payload) {
     const looksLikeHtml = rawText.trim().startsWith('<');
     const diagnostic = looksLikeHtml
-      ? `A rota /api/auth/bravo-login não está ativa neste ambiente (retornou HTML HTTP ${response.status}). O login por RG do Bravo exige o servidor Node (server.mjs); neste ambiente, entre com E-mail autorizado e senha ou clique em "Entrar com Conta Google".`
+      ? `A rota /api/auth/bravo-login não está ativa neste ambiente (retornou HTML HTTP ${response.status}). O login por RG do Bravo exige o servidor Node (server.mjs).`
       : `Resposta inválida do servidor na rota /api/auth/bravo-login (HTTP ${response.status}).`;
     throw new BravoAuthError(diagnostic, 'INVALID_SERVER_RESPONSE', response.status || 502);
   }

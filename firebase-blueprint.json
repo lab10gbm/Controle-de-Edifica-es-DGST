@@ -1,5 +1,44 @@
 {
   "entities": {
+    "WorkspaceProfile": {
+      "title": "WorkspaceProfile",
+      "description": "Espaço institucional compartilhado da Seção de Segurança Contra Incêndio e Pânico (SST - 10º GBM).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Identificador do workspace institucional (ex: sst_10gbm)."
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["sst_10gbm"],
+          "maxLength": 32,
+          "description": "Escopo institucional compartilhado."
+        },
+        "nome": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Nome da unidade ou seção."
+        },
+        "unidade": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Identificação da OBM."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Carimbo de tempo do servidor na criação."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Carimbo de tempo do servidor na atualização."
+        }
+      },
+      "required": ["id", "scope", "nome", "unidade", "createdAt", "updatedAt"]
+    },
     "UserProfile": {
       "title": "UserProfile",
       "description": "Perfil autenticado do operador ou administrador da Seção de Serviços Técnicos (SST - 10º GBM).",
@@ -55,10 +94,16 @@
           "maxLength": 4,
           "description": "Ano de exercício no formato AAAA (ex: 2026, 2027)."
         },
+        "scope": {
+          "type": "string",
+          "enum": ["sst_10gbm"],
+          "maxLength": 32,
+          "description": "Escopo institucional compartilhado."
+        },
         "ownerUid": {
           "type": "string",
           "maxLength": 128,
-          "description": "UID do proprietário da base anual."
+          "description": "UID do operador que criou o contêiner anual."
         },
         "label": {
           "type": "string",
@@ -76,170 +121,53 @@
           "description": "Carimbo de tempo de atualização."
         }
       },
-      "required": ["year", "ownerUid", "label", "createdAt", "updatedAt"]
+      "required": ["year", "scope", "ownerUid", "label", "createdAt", "updatedAt"]
     },
     "BuildingNotificationRecord": {
       "title": "BuildingNotificationRecord",
-      "description": "Registro completo de processo, edificação e notificação SST armazenado por ano de exercício.",
+      "description": "Registro completo de processo, edificação e notificação SST armazenado por ano de exercício no espaço compartilhado.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "maxLength": 128,
-          "description": "Identificador único do documento."
-        },
-        "ownerUid": {
-          "type": "string",
-          "maxLength": 128,
-          "description": "UID do proprietário responsável pelo registro."
-        },
-        "anoExercicio": {
-          "type": "string",
-          "pattern": "^[0-9]{4}$",
-          "maxLength": 4,
-          "description": "Ano de exercício do processo (ex: 2026, 2027)."
-        },
-        "numero": {
-          "type": "number",
-          "description": "Número sequencial ou numérico do processo."
-        },
-        "processo": {
-          "type": "string",
-          "maxLength": 64,
-          "description": "Código do processo formatado (ex: 00075)."
-        },
-        "codigoDocumento": {
-          "type": "string",
-          "maxLength": 120,
-          "description": "Identificação textual do documento."
-        },
-        "edificacao": {
-          "type": "string",
-          "maxLength": 300,
-          "description": "Nome da edificação ou requerente."
-        },
-        "requerente": {
-          "type": "string",
-          "maxLength": 300,
-          "description": "Nome do requerente."
-        },
-        "requerenteCpfCnpj": {
-          "type": "string",
-          "maxLength": 32,
-          "description": "CPF ou CNPJ do requerente."
-        },
-        "tipoProcesso": {
-          "type": "string",
-          "maxLength": 120,
-          "description": "Tipo do processo na SST."
-        },
-        "origem": {
-          "type": "string",
-          "maxLength": 160,
-          "description": "Origem ou município do processo."
-        },
-        "status": {
-          "type": "string",
-          "maxLength": 120,
-          "description": "Situação atual do processo."
-        },
+        "id": { "type": "string", "maxLength": 128 },
+        "scope": { "type": "string", "enum": ["sst_10gbm"], "maxLength": 32 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "anoExercicio": { "type": "string", "pattern": "^[0-9]{4}$", "maxLength": 4 },
+        "numero": { "type": "number" },
+        "processo": { "type": "string", "maxLength": 64 },
+        "codigoDocumento": { "type": "string", "maxLength": 120 },
+        "edificacao": { "type": "string", "maxLength": 300 },
+        "requerente": { "type": "string", "maxLength": 300 },
+        "requerenteCpfCnpj": { "type": "string", "maxLength": 32 },
+        "tipoProcesso": { "type": "string", "maxLength": 120 },
+        "origem": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "maxLength": 120 },
         "tipoDocumento": {
           "type": "string",
-          "enum": ["Notificação", "Auto de Infração", "Notificação Preventiva", "Interdição", "TAC"],
-          "description": "Classificação do documento de fiscalização."
+          "enum": ["Notificação", "Auto de Infração", "Notificação Preventiva", "Interdição", "TAC"]
         },
-        "obm": {
-          "type": "string",
-          "maxLength": 160,
-          "description": "Organização Bombeiro Militar responsável."
-        },
-        "dataExpedicao": {
-          "type": "string",
-          "maxLength": 40,
-          "description": "Data de entrada ou expedição."
-        },
-        "dataEntrada": {
-          "type": "string",
-          "maxLength": 40,
-          "description": "Data de entrada na SST."
-        },
-        "dataValidade": {
-          "type": "string",
-          "maxLength": 40,
-          "description": "Prazo limite legal calculado ou vazio."
-        },
-        "dataTramite": {
-          "type": "string",
-          "maxLength": 40,
-          "description": "Data de trâmite ou vazio."
-        },
-        "oculto": {
-          "type": "boolean",
-          "description": "Indica se o registro está arquivado/oculto da listagem principal."
-        },
-        "detalhesSST": {
-          "type": "object",
-          "description": "Campos da planilha SST e lista de bilhetes."
-        },
-        "endereco": {
-          "type": "object",
-          "description": "Dados de endereço da edificação."
-        },
-        "proprietario": {
-          "type": "object",
-          "description": "Dados do proprietário/responsável legal (PII)."
-        },
-        "fiscalResponsavel": {
-          "type": "string",
-          "maxLength": 160,
-          "description": "Nome do fiscal responsável."
-        },
-        "matriculaFiscal": {
-          "type": "string",
-          "maxLength": 60,
-          "description": "Matrícula funcional do fiscal."
-        },
-        "processoAdministrativo": {
-          "type": "string",
-          "maxLength": 120,
-          "description": "Número do processo administrativo CBMERJ."
-        },
-        "exigencias": {
-          "type": "array",
-          "description": "Lista de exigências técnicas notificadas."
-        },
-        "observacoes": {
-          "type": "string",
-          "maxLength": 4000,
-          "description": "Observações e parecer técnico."
-        },
-        "historico": {
-          "type": "array",
-          "description": "Histórico cronológico de despachos e alterações."
-        },
-        "criadoEm": {
-          "type": "string",
-          "maxLength": 64,
-          "description": "Data ISO de criação no cliente."
-        },
-        "atualizadoEm": {
-          "type": "string",
-          "maxLength": 64,
-          "description": "Data ISO de atualização no cliente."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Carimbo de tempo do servidor na criação."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Carimbo de tempo do servidor na atualização."
-        }
+        "obm": { "type": "string", "maxLength": 160 },
+        "dataExpedicao": { "type": "string", "maxLength": 40 },
+        "dataEntrada": { "type": "string", "maxLength": 40 },
+        "dataValidade": { "type": "string", "maxLength": 40 },
+        "dataTramite": { "type": "string", "maxLength": 40 },
+        "oculto": { "type": "boolean" },
+        "detalhesSST": { "type": "object" },
+        "endereco": { "type": "object" },
+        "proprietario": { "type": "object" },
+        "fiscalResponsavel": { "type": "string", "maxLength": 160 },
+        "matriculaFiscal": { "type": "string", "maxLength": 60 },
+        "processoAdministrativo": { "type": "string", "maxLength": 120 },
+        "exigencias": { "type": "array" },
+        "observacoes": { "type": "string", "maxLength": 4000 },
+        "historico": { "type": "array" },
+        "criadoEm": { "type": "string", "maxLength": 64 },
+        "atualizadoEm": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "id",
+        "scope",
         "ownerUid",
         "anoExercicio",
         "numero",
@@ -278,6 +206,7 @@
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
+        "scope": { "type": "string", "enum": ["sst_10gbm"], "maxLength": 32 },
         "ownerUid": { "type": "string", "maxLength": 128 },
         "codigo": { "type": "number" },
         "edificacao": { "type": "string", "maxLength": 300 },
@@ -316,6 +245,7 @@
       },
       "required": [
         "id",
+        "scope",
         "ownerUid",
         "codigo",
         "edificacao",
@@ -347,6 +277,7 @@
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
+        "scope": { "type": "string", "enum": ["sst_10gbm"], "maxLength": 32 },
         "ownerUid": { "type": "string", "maxLength": 128 },
         "titulo": { "type": "string", "maxLength": 200 },
         "subtitulo": { "type": "string", "maxLength": 200 },
@@ -365,6 +296,7 @@
       },
       "required": [
         "id",
+        "scope",
         "ownerUid",
         "titulo",
         "subtitulo",
@@ -432,31 +364,31 @@
     }
   },
   "firestore": {
-    "/users/{userId}": {
+    "/workspaces/{workspaceId}": {
       "schema": {
-        "$ref": "#/entities/UserProfile"
+        "$ref": "#/entities/WorkspaceProfile"
       },
-      "description": "Perfil privado do operador autenticado no sistema SST."
+      "description": "Espaço institucional compartilhado da SST - 10º GBM (workspaceId = sst_10gbm)."
     },
-    "/users/{userId}/years/{yearId}": {
+    "/workspaces/{workspaceId}/years/{yearId}": {
       "schema": {
         "$ref": "#/entities/FiscalYearBucket"
       },
-      "description": "Metadados de cada ano de exercício (2026, 2027, etc.) pertencentes ao usuário."
+      "description": "Metadados de cada ano de exercício (2026, 2027, etc.) da SST - 10º GBM."
     },
-    "/users/{userId}/years/{yearId}/notifications/{notificationId}": {
+    "/workspaces/{workspaceId}/years/{yearId}/notifications/{notificationId}": {
       "schema": {
         "$ref": "#/entities/BuildingNotificationRecord"
       },
-      "description": "Processos e notificações de edificações particionados por usuário e ano de exercício."
+      "description": "Processos e notificações de edificações particionados por ano de exercício no workspace compartilhado."
     },
-    "/users/{userId}/fiscalizacoes/{fiscalizacaoId}": {
+    "/workspaces/{workspaceId}/fiscalizacoes/{fiscalizacaoId}": {
       "schema": {
         "$ref": "#/entities/FiscalizacaoRecord"
       },
       "description": "Registros de notificações, autos de infração, interdições e TACs de fiscalização do 10º GBM."
     },
-    "/users/{userId}/textTemplates/{templateId}": {
+    "/workspaces/{workspaceId}/textTemplates/{templateId}": {
       "schema": {
         "$ref": "#/entities/ProcessTextTemplate"
       },
@@ -467,6 +399,12 @@
         "$ref": "#/entities/MinutaAndamentoItem"
       },
       "description": "Mural compartilhado de Minuta de Andamento controlado pelo Diretor de Análise com confirmação de Pronto pela equipe SST."
+    },
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Perfil privado do operador autenticado no sistema SST."
     }
   }
 }

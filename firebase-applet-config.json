@@ -1,12 +1,12 @@
 {
-  "projectId": "durable-reflection-cv0ns",
-  "appId": "1:605340010205:web:6b4d7b4e56829f9118bd34",
-  "apiKey": "AIzaSyC1jNznVcN6e8ttAyeQ3vFigIhKpFvEmFw",
-  "authDomain": "durable-reflection-cv0ns.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-sistemadecontrol-cf307934-2a12-401b-bd2d-3a20b6a00837",
-  "storageBucket": "durable-reflection-cv0ns.firebasestorage.app",
-  "messagingSenderId": "605340010205",
+  "projectId": "conexao-sst",
+  "appId": "1:301540697898:web:03170c13fbda4b56a32053",
+  "apiKey": "AIzaSyBQRnDrbsfEyyz3arHAd8cO3nZChaMmmpg",
+  "authDomain": "conexao-sst.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "conexao-sst.firebasestorage.app",
+  "messagingSenderId": "301540697898",
   "measurementId": "",
-  "oAuthClientId": "605340010205-030o8osgeqhq3329on245t3c5mvqbd2c.apps.googleusercontent.com",
+  "oAuthClientId": "301540697898-lbfb2ohb4ueolg2ffnm9pin4va149bht.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

@@ -7,6 +7,7 @@ export type TextTemplateCategory =
 
 export interface ProcessTextTemplate {
   id: string;
+  scope?: string;
   ownerUid?: string;
   titulo: string;
   subtitulo: string;

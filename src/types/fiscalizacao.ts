@@ -30,6 +30,7 @@ export interface FiscalizacaoAto {
 
 export interface FiscalizacaoRecord {
   id: string;
+  scope?: string;
   ownerUid?: string;
   codigo: number;
   edificacao: string;

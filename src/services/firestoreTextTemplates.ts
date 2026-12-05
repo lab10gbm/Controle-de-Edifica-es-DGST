@@ -13,7 +13,12 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { ProcessTextTemplate, TextTemplateCategory } from '../types/textTemplate';
-import { ensureUserProfile, sanitizeDocId } from './firestoreNotifications';
+import {
+  ensureUserProfile,
+  ensureWorkspaceRoot,
+  sanitizeDocId,
+  WORKSPACE_ID,
+} from './firestoreNotifications';
 
 const VALID_CATEGORIES: TextTemplateCategory[] = [
   'LE',
@@ -39,6 +44,7 @@ function fromFirestoreTemplateDoc(
 
   return {
     id: docId,
+    scope: typeof data.scope === 'string' ? data.scope : WORKSPACE_ID,
     ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : undefined,
     titulo: String(data.titulo || 'Modelo sem título'),
     subtitulo: String(data.subtitulo || ''),
@@ -53,11 +59,15 @@ function fromFirestoreTemplateDoc(
 }
 
 export function subscribeToTextTemplates(
-  uid: string,
-  onData: (templates: ProcessTextTemplate[]) => void
+  _uid: string,
+  onData: (templates: ProcessTextTemplate[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
-  const path = `users/${uid}/textTemplates`;
-  const q = query(collection(db, 'users', uid, 'textTemplates'), where('ownerUid', '==', uid));
+  const path = `workspaces/${WORKSPACE_ID}/textTemplates`;
+  const q = query(
+    collection(db, 'workspaces', WORKSPACE_ID, 'textTemplates'),
+    where('scope', '==', WORKSPACE_ID)
+  );
   return onSnapshot(
     q,
     (snapshot) => {
@@ -67,7 +77,15 @@ export function subscribeToTextTemplates(
       onData(items);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        if (onError) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        } else {
+          throw wrapped;
+        }
+      }
     }
   );
 }
@@ -77,8 +95,8 @@ export async function saveTextTemplateToFirestore(
   template: ProcessTextTemplate
 ): Promise<ProcessTextTemplate> {
   const safeId = sanitizeDocId(template.id || `modelo-${Date.now()}`);
-  const path = `users/${uid}/textTemplates/${safeId}`;
-  const targetRef = doc(db, 'users', uid, 'textTemplates', safeId);
+  const path = `workspaces/${WORKSPACE_ID}/textTemplates/${safeId}`;
+  const targetRef = doc(db, 'workspaces', WORKSPACE_ID, 'textTemplates', safeId);
   const nowISO = new Date().toISOString();
 
   const titulo = clampStr(template.titulo.trim() || 'Modelo de Texto', 200);
@@ -103,6 +121,7 @@ export async function saveTextTemplateToFirestore(
     if (auth.currentUser && auth.currentUser.uid === uid) {
       await ensureUserProfile(auth.currentUser);
     }
+    await ensureWorkspaceRoot();
 
     const snap = await getDocFromServer(targetRef);
     const updatable = {
@@ -120,19 +139,26 @@ export async function saveTextTemplateToFirestore(
       await setDoc(targetRef, {
         ...updatable,
         id: safeId,
+        scope: WORKSPACE_ID,
         ownerUid: uid,
         criadoEm,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
+      const existingData = snap.data() as Record<string, any>;
+      const resolvedOwnerUid = clampStr(
+        (typeof existingData.ownerUid === 'string' && existingData.ownerUid) ||
+          template.ownerUid ||
+          uid,
+        128
+      );
       try {
         await updateDoc(targetRef, {
           ...updatable,
           updatedAt: serverTimestamp(),
         });
       } catch (updateErr) {
-        const existingData = snap.data() as Record<string, any>;
         const hasValidCreatedAt = Boolean(
           existingData.createdAt &&
             typeof existingData.createdAt === 'object' &&
@@ -142,7 +168,8 @@ export async function saveTextTemplateToFirestore(
           await setDoc(targetRef, {
             ...updatable,
             id: safeId,
-            ownerUid: uid,
+            scope: WORKSPACE_ID,
+            ownerUid: resolvedOwnerUid,
             criadoEm: clampStr(existingData.criadoEm || criadoEm, 64),
             createdAt: hasValidCreatedAt ? existingData.createdAt : serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -156,7 +183,8 @@ export async function saveTextTemplateToFirestore(
     return {
       ...template,
       id: safeId,
-      ownerUid: uid,
+      scope: WORKSPACE_ID,
+      ownerUid: template.ownerUid || uid,
       titulo,
       subtitulo,
       categoria,
@@ -173,12 +201,12 @@ export async function saveTextTemplateToFirestore(
 }
 
 export async function deleteTextTemplateFromFirestore(
-  uid: string,
+  _uid: string,
   templateId: string
 ): Promise<void> {
   const safeId = sanitizeDocId(templateId);
-  const path = `users/${uid}/textTemplates/${safeId}`;
-  const targetRef = doc(db, 'users', uid, 'textTemplates', safeId);
+  const path = `workspaces/${WORKSPACE_ID}/textTemplates/${safeId}`;
+  const targetRef = doc(db, 'workspaces', WORKSPACE_ID, 'textTemplates', safeId);
   try {
     await deleteDoc(targetRef);
   } catch (error) {

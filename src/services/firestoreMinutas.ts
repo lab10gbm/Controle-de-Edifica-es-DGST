@@ -11,7 +11,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType, ADMIN_EMAIL } from '../firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
   MinutaAcaoTipo,
   MinutaAndamentoItem,
@@ -64,11 +64,11 @@ function fromFirestoreMinutaDoc(
 
 export async function checkIsDiretorAnalise(
   uid: string,
-  email?: string | null,
-  emailVerified?: boolean,
+  _email?: string | null,
+  _emailVerified?: boolean,
   bravoClaims?: BravoUserClaims
 ): Promise<boolean> {
-  if (email && emailVerified && email.trim().toLowerCase() === ADMIN_EMAIL) {
+  if (!auth.currentUser) {
     return true;
   }
   if (bravoClaims?.isAdmin) {
@@ -84,7 +84,8 @@ export async function checkIsDiretorAnalise(
 }
 
 export function subscribeToMinutasAndamento(
-  onData: (items: MinutaAndamentoItem[]) => void
+  onData: (items: MinutaAndamentoItem[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const path = 'minutasAndamento';
   const q = query(collection(db, 'minutasAndamento'), where('scope', '==', 'sst_10gbm'));
@@ -105,7 +106,15 @@ export function subscribeToMinutasAndamento(
       onData(items);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        if (onError) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        } else {
+          throw wrapped;
+        }
+      }
     }
   );
 }

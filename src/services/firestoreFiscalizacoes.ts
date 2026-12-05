@@ -19,7 +19,12 @@ import {
   FiscalizacaoRecord,
   FiscalizacaoStatus,
 } from '../types/fiscalizacao';
-import { ensureUserProfile, sanitizeDocId } from './firestoreNotifications';
+import {
+  ensureUserProfile,
+  ensureWorkspaceRoot,
+  sanitizeDocId,
+  WORKSPACE_ID,
+} from './firestoreNotifications';
 
 function clampStr(val: unknown, maxLen: number): string {
   if (val === null || val === undefined) return '';
@@ -89,6 +94,7 @@ function fromFirestoreFiscalizacaoDoc(
 
   return {
     id: String(data.id || docId),
+    scope: typeof data.scope === 'string' ? data.scope : WORKSPACE_ID,
     ownerUid: data.ownerUid,
     codigo: typeof data.codigo === 'number' ? data.codigo : 0,
     edificacao: data.edificacao || '',
@@ -114,13 +120,14 @@ function fromFirestoreFiscalizacaoDoc(
 }
 
 export function subscribeToFiscalizacoes(
-  uid: string,
-  onData: (records: FiscalizacaoRecord[]) => void
+  _uid: string,
+  onData: (records: FiscalizacaoRecord[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
-  const path = `users/${uid}/fiscalizacoes`;
+  const path = `workspaces/${WORKSPACE_ID}/fiscalizacoes`;
   const q = query(
-    collection(db, 'users', uid, 'fiscalizacoes'),
-    where('ownerUid', '==', uid)
+    collection(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes'),
+    where('scope', '==', WORKSPACE_ID)
   );
   return onSnapshot(
     q,
@@ -132,7 +139,15 @@ export function subscribeToFiscalizacoes(
       onData(items);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        if (onError) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        } else {
+          throw wrapped;
+        }
+      }
     }
   );
 }
@@ -145,11 +160,12 @@ export async function saveFiscalizacaoToFirestore(
   if (auth.currentUser && auth.currentUser.uid === uid) {
     await ensureUserProfile(auth.currentUser);
   }
+  await ensureWorkspaceRoot();
   const safeId = sanitizeDocId(record.id);
   const nowISO = new Date().toISOString();
   const updatable = buildUpdatableFiscalizacaoFields(record, nowISO);
-  const docPath = `users/${uid}/fiscalizacoes/${safeId}`;
-  const docRef = doc(db, 'users', uid, 'fiscalizacoes', safeId);
+  const docPath = `workspaces/${WORKSPACE_ID}/fiscalizacoes/${safeId}`;
+  const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes', safeId);
 
   try {
     if (isEditing) {
@@ -161,6 +177,7 @@ export async function saveFiscalizacaoToFirestore(
       await setDoc(docRef, {
         ...updatable,
         id: safeId,
+        scope: WORKSPACE_ID,
         ownerUid: uid,
         criadoEm: clampStr(record.criadoEm || nowISO, 64),
         createdAt: serverTimestamp(),
@@ -171,7 +188,8 @@ export async function saveFiscalizacaoToFirestore(
     return {
       ...record,
       id: safeId,
-      ownerUid: uid,
+      scope: WORKSPACE_ID,
+      ownerUid: record.ownerUid || uid,
       atualizadoEm: String(updatable.atualizadoEm),
     };
   } catch (error) {
@@ -184,12 +202,12 @@ export async function saveFiscalizacaoToFirestore(
 }
 
 export async function deleteFiscalizacaoFromFirestore(
-  uid: string,
+  _uid: string,
   recordId: string
 ): Promise<void> {
   const safeId = sanitizeDocId(recordId);
-  const docPath = `users/${uid}/fiscalizacoes/${safeId}`;
-  const docRef = doc(db, 'users', uid, 'fiscalizacoes', safeId);
+  const docPath = `workspaces/${WORKSPACE_ID}/fiscalizacoes/${safeId}`;
+  const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes', safeId);
   try {
     await deleteDoc(docRef);
   } catch (error) {
@@ -197,12 +215,12 @@ export async function deleteFiscalizacaoFromFirestore(
   }
 }
 
-export async function clearAllFiscalizacoesInFirestore(uid: string): Promise<number> {
-  const path = `users/${uid}/fiscalizacoes`;
+export async function clearAllFiscalizacoesInFirestore(_uid: string): Promise<number> {
+  const path = `workspaces/${WORKSPACE_ID}/fiscalizacoes`;
   try {
     const q = query(
-      collection(db, 'users', uid, 'fiscalizacoes'),
-      where('ownerUid', '==', uid)
+      collection(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes'),
+      where('scope', '==', WORKSPACE_ID)
     );
     const snap = await getDocs(q);
     if (snap.empty) return 0;
@@ -229,6 +247,7 @@ export async function batchImportFiscalizacoesToFirestore(
   if (auth.currentUser && auth.currentUser.uid === uid) {
     await ensureUserProfile(auth.currentUser);
   }
+  await ensureWorkspaceRoot();
 
   const activeExistingIds = new Set(existingIds);
   if (replaceExisting && activeExistingIds.size > 0) {
@@ -239,7 +258,7 @@ export async function batchImportFiscalizacoesToFirestore(
   const nowISO = new Date().toISOString();
   const BATCH_SIZE = 100;
   let completed = 0;
-  const path = `users/${uid}/fiscalizacoes`;
+  const path = `workspaces/${WORKSPACE_ID}/fiscalizacoes`;
 
   for (let i = 0; i < records.length; i += BATCH_SIZE) {
     const chunk = records.slice(i, i + BATCH_SIZE);
@@ -247,7 +266,7 @@ export async function batchImportFiscalizacoesToFirestore(
 
     for (const rec of chunk) {
       const safeId = sanitizeDocId(rec.id || `fisc-${String(rec.codigo).padStart(4, '0')}`);
-      const docRef = doc(db, 'users', uid, 'fiscalizacoes', safeId);
+      const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes', safeId);
       const updatable = buildUpdatableFiscalizacaoFields(rec, nowISO);
 
       if (!replaceExisting && activeExistingIds.has(safeId)) {
@@ -259,6 +278,7 @@ export async function batchImportFiscalizacoesToFirestore(
         batch.set(docRef, {
           ...updatable,
           id: safeId,
+          scope: WORKSPACE_ID,
           ownerUid: uid,
           criadoEm: clampStr(rec.criadoEm || nowISO, 64),
           createdAt: serverTimestamp(),
