@@ -9,9 +9,7 @@
     "start": "node server.mjs",
     "preview": "node server.mjs",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit",
-    "migrar:neon": "tsx --env-file=.env.local scripts/migrar-firestore-para-neon.ts",
-    "migrar:neon:dry": "tsx --env-file=.env.local scripts/migrar-firestore-para-neon.ts --dry-run"
+    "lint": "tsc --noEmit"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -35,7 +33,6 @@
   "devDependencies": {
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
-    "@types/pg": "^8.23.1",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
