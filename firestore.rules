@@ -129,11 +129,8 @@ service cloud.firestore {
         && end.keys().hasOnly(['logradouro', 'numero', 'complemento', 'bairro', 'municipio', 'cep', 'pontoReferencia'])
         && end.logradouro is string && end.logradouro.size() <= 240
         && end.numero is string && end.numero.size() <= 40
-        && (!('complemento' in end) || (end.complemento is string && end.complemento.size() <= 120))
         && end.bairro is string && end.bairro.size() <= 120
-        && end.municipio is string && end.municipio.size() <= 120
-        && (!('cep' in end) || (end.cep is string && end.cep.size() <= 20))
-        && (!('pontoReferencia' in end) || (end.pontoReferencia is string && end.pontoReferencia.size() <= 200));
+        && end.municipio is string && end.municipio.size() <= 120;
     }
 
     function isValidProprietarioMap(prop) {
@@ -146,11 +143,7 @@ service cloud.firestore {
         && prop.nomeOuRazaoSocial is string && prop.nomeOuRazaoSocial.size() <= 300
         && prop.cpfOuCnpj is string && prop.cpfOuCnpj.size() <= 32
         && prop.telefone is string && prop.telefone.size() <= 40
-        && prop.email is string && prop.email.size() <= 200
-        && (!('tipoVinculo' in prop) || (prop.tipoVinculo is string && prop.tipoVinculo.size() <= 60))
-        && (!('sindicoNome' in prop) || (prop.sindicoNome is string && prop.sindicoNome.size() <= 300))
-        && (!('sindicoCpf' in prop) || (prop.sindicoCpf is string && prop.sindicoCpf.size() <= 32))
-        && (!('sindicoTelefone' in prop) || (prop.sindicoTelefone is string && prop.sindicoTelefone.size() <= 40));
+        && prop.email is string && prop.email.size() <= 200;
     }
 
     function isValidDetalhesSSTMap(det) {
@@ -166,13 +159,22 @@ service cloud.firestore {
           'localizacao', 'dataBilhete', 'diasBilhete', 'outrosBilhetes',
           'ultimoBilhete', 'diasUltimoBilhete', 'listaBilhetes'
         ])
-        && (!('situacao' in det) || (det.situacao is string && det.situacao.size() <= 120))
-        && (!('dataPronto' in det) || (det.dataPronto is string && det.dataPronto.size() <= 40))
-        && (!('listaBilhetes' in det) || (
-          det.listaBilhetes is list
-          && det.listaBilhetes.size() <= 50
-          && (det.listaBilhetes.size() == 0 || det.listaBilhetes[0] is map)
-        ));
+        && (!('listaBilhetes' in det) || (det.listaBilhetes is list && det.listaBilhetes.size() <= 50));
+    }
+
+    function isValidDadosDgstMap(dgst) {
+      return dgst is map
+        && dgst.keys().size() <= 19
+        && dgst.keys().hasOnly([
+          'daem', 'daemRetificado', 'receita', 'valorPrevisto', 'finalidade',
+          'credenciado', 'numeroCredenciado', 'analistaCompleto', 'vistoriador',
+          'dataVistoria', 'tipoDocumentoGerado', 'statusPortal', 'parecerTexto',
+          'justificativaTexto', 'bilheteTexto', 'historicoPareceres',
+          'documentosAnexados', 'blocosRecebidos', 'ultimaSincronizacao'
+        ])
+        && (!('historicoPareceres' in dgst) || (dgst.historicoPareceres is list && dgst.historicoPareceres.size() <= 50))
+        && (!('documentosAnexados' in dgst) || (dgst.documentosAnexados is list && dgst.documentosAnexados.size() <= 80))
+        && (!('blocosRecebidos' in dgst) || (dgst.blocosRecebidos is list && dgst.blocosRecebidos.size() <= 10));
     }
 
     function isValidNotification(data, workspaceId, yearId, notificationId) {
@@ -181,13 +183,12 @@ service cloud.firestore {
           'id', 'scope', 'ownerUid', 'anoExercicio', 'numero', 'processo', 'codigoDocumento',
           'edificacao', 'requerente', 'requerenteCpfCnpj', 'tipoProcesso', 'origem', 'status', 'tipoDocumento',
           'obm', 'dataExpedicao', 'dataEntrada', 'dataValidade', 'dataTramite', 'oculto',
-          'detalhesSST', 'endereco', 'proprietario', 'fiscalResponsavel', 'matriculaFiscal',
+          'detalhesSST', 'dadosDgst', 'endereco', 'proprietario', 'fiscalResponsavel', 'matriculaFiscal',
           'processoAdministrativo', 'exigencias', 'observacoes', 'historico',
           'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
         ])
         && data.id == notificationId
         && data.scope == workspaceId
-        && data.scope == 'sst_10gbm'
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && data.anoExercicio == yearId
         && data.numero is number && data.numero >= 0
@@ -207,6 +208,7 @@ service cloud.firestore {
         && (data.dataTramite == null || (data.dataTramite is string && data.dataTramite.size() <= 40))
         && data.oculto is bool
         && isValidDetalhesSSTMap(data.detalhesSST)
+        && (!('dadosDgst' in data) || isValidDadosDgstMap(data.dadosDgst))
         && isValidEnderecoMap(data.endereco)
         && isValidProprietarioMap(data.proprietario)
         && data.fiscalResponsavel is string && data.fiscalResponsavel.size() <= 160
@@ -225,14 +227,9 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidNotificationUpdateState(next, prev, workspaceId) {
+    function isValidNotificationUpdateState(next, prev) {
       let hasValidCreatedAt = ('createdAt' in prev) && (prev.createdAt is timestamp);
-      return isWorkspaceScope(workspaceId)
-        && next.id == prev.id
-        && next.scope == prev.scope
-        && next.ownerUid == prev.ownerUid
-        && next.anoExercicio == prev.anoExercicio
-        && (
+      return (
           (hasValidCreatedAt && next.createdAt == prev.createdAt)
           || (!hasValidCreatedAt && next.createdAt == request.time)
         )
@@ -241,7 +238,7 @@ service cloud.firestore {
           'numero', 'processo', 'codigoDocumento', 'edificacao', 'requerente',
           'requerenteCpfCnpj', 'tipoProcesso', 'origem', 'status', 'tipoDocumento', 'obm',
           'dataExpedicao', 'dataEntrada', 'dataValidade', 'dataTramite',
-          'oculto', 'detalhesSST', 'endereco', 'proprietario',
+          'oculto', 'detalhesSST', 'dadosDgst', 'endereco', 'proprietario',
           'fiscalResponsavel', 'matriculaFiscal', 'processoAdministrativo',
           'exigencias', 'observacoes', 'historico', 'atualizadoEm', 'updatedAt'
         ]);
@@ -499,7 +496,7 @@ service cloud.firestore {
             && isValidId(notificationId)
             && isWorkspaceScope(workspaceId)
             && isValidNotification(incoming(), workspaceId, yearId, notificationId)
-            && isValidNotificationUpdateState(incoming(), existing(), workspaceId);
+            && isValidNotificationUpdateState(incoming(), existing());
 
           allow delete: if isValidId(workspaceId)
             && isValidYearId(yearId)

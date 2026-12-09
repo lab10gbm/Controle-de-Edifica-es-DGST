@@ -80,6 +80,41 @@ export interface SSTProcessDetails {
   listaBilhetes?: BilheteItem[]; // Coleção de bilhetes (1º bilhete, intermediários, último)
 }
 
+export interface DgstParecerHistoryItem {
+  data: string;
+  usuario: string;
+  analista: string;
+  vistoriante: string;
+  enviadoPara: string;
+}
+
+export interface DgstDocumentoAnexado {
+  nome: string;
+  valor: string;
+}
+
+export interface DgstDossierData {
+  daem?: string;
+  daemRetificado?: string;
+  receita?: string;
+  valorPrevisto?: string;
+  finalidade?: string;
+  credenciado?: string;
+  numeroCredenciado?: string;
+  analistaCompleto?: string;
+  vistoriador?: string;
+  dataVistoria?: string;
+  tipoDocumentoGerado?: string;
+  statusPortal?: string;
+  parecerTexto?: string;
+  justificativaTexto?: string;
+  bilheteTexto?: string;
+  historicoPareceres?: DgstParecerHistoryItem[];
+  documentosAnexados?: DgstDocumentoAnexado[];
+  blocosRecebidos?: string[];
+  ultimaSincronizacao?: string;
+}
+
 export interface BuildingNotification {
   id: string;
   numero: number;
@@ -101,6 +136,9 @@ export interface BuildingNotification {
   
   // Detalhes completos extraídos da planilha de controle SST
   detalhesSST?: SSTProcessDetails;
+
+  // Dossiê completo extraído das 3 telas do portal DGST (DAEM, Pareceres e Detalhe 2)
+  dadosDgst?: DgstDossierData;
   
   // Endereço e Localização
   endereco: {

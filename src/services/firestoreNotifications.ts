@@ -20,6 +20,7 @@ import {
   AuditLog,
   BilheteItem,
   BuildingNotification,
+  DgstDossierData,
   DocumentType,
   SSTProcessDetails,
 } from '../types';
@@ -203,6 +204,69 @@ function sanitizeDetalhesSST(raw?: SSTProcessDetails): Record<string, unknown> {
   return result;
 }
 
+function sanitizeDadosDgst(raw?: DgstDossierData): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const result: Record<string, unknown> = {};
+
+  const strLimits: Array<[keyof DgstDossierData, number]> = [
+    ['daem', 60],
+    ['daemRetificado', 60],
+    ['receita', 600],
+    ['valorPrevisto', 40],
+    ['finalidade', 240],
+    ['credenciado', 200],
+    ['numeroCredenciado', 60],
+    ['analistaCompleto', 160],
+    ['vistoriador', 160],
+    ['dataVistoria', 40],
+    ['tipoDocumentoGerado', 160],
+    ['statusPortal', 120],
+    ['parecerTexto', 2000],
+    ['justificativaTexto', 2000],
+    ['bilheteTexto', 2000],
+    ['ultimaSincronizacao', 64],
+  ];
+
+  for (const [key, limit] of strLimits) {
+    const val = raw[key];
+    if (typeof val === 'string') {
+      const clamped = clampStr(val.trim(), limit);
+      if (clamped.length > 0) {
+        result[key] = clamped;
+      }
+    }
+  }
+
+  if (Array.isArray(raw.historicoPareceres) && raw.historicoPareceres.length > 0) {
+    result.historicoPareceres = raw.historicoPareceres.slice(0, 50).map((item) => ({
+      data: clampStr(item?.data || '', 40),
+      usuario: clampStr(item?.usuario || '', 120),
+      analista: clampStr(item?.analista || '', 120),
+      vistoriante: clampStr(item?.vistoriante || '', 120),
+      enviadoPara: clampStr(item?.enviadoPara || '', 120),
+    }));
+  }
+
+  if (Array.isArray(raw.documentosAnexados) && raw.documentosAnexados.length > 0) {
+    result.documentosAnexados = raw.documentosAnexados.slice(0, 80).map((docItem) => ({
+      nome: clampStr(docItem?.nome || '', 240),
+      valor: clampStr(docItem?.valor || '', 80),
+    }));
+  }
+
+  if (Array.isArray(raw.blocosRecebidos) && raw.blocosRecebidos.length > 0) {
+    const cleanBlocos = raw.blocosRecebidos
+      .slice(0, 10)
+      .map((b) => clampStr(b, 40))
+      .filter((b) => b.length > 0);
+    if (cleanBlocos.length > 0) {
+      result.blocosRecebidos = cleanBlocos;
+    }
+  }
+
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
 function sanitizeEndereco(raw?: BuildingNotification['endereco']): Record<string, string> {
   const end = raw || { logradouro: '', numero: '', bairro: '', municipio: '' };
   const result: Record<string, string> = {
@@ -302,6 +366,11 @@ function buildUpdatableNotificationFields(
     result.requerenteCpfCnpj = clampStr(String(record.requerenteCpfCnpj).trim(), 32);
   }
 
+  const sanitizedDgst = sanitizeDadosDgst(record.dadosDgst);
+  if (sanitizedDgst) {
+    result.dadosDgst = sanitizedDgst;
+  }
+
   return result;
 }
 
@@ -330,6 +399,7 @@ function fromFirestoreDoc(data: Record<string, any>, docId: string, yearId: stri
     dataTramite: data.dataTramite ?? null,
     oculto: Boolean(data.oculto),
     detalhesSST: data.detalhesSST || {},
+    ...(data.dadosDgst && typeof data.dadosDgst === 'object' ? { dadosDgst: data.dadosDgst } : {}),
     endereco: data.endereco || { logradouro: '', numero: '', bairro: '', municipio: '' },
     proprietario: data.proprietario || {
       nomeOuRazaoSocial: '',
@@ -796,6 +866,7 @@ const ALLOWED_NOTIFICATION_KEYS = new Set([
   'dataTramite',
   'oculto',
   'detalhesSST',
+  'dadosDgst',
   'endereco',
   'proprietario',
   'fiscalResponsavel',
@@ -862,6 +933,14 @@ const ALLOWED_DETALHES_SST_KEYS = new Set([
   'dataEntregue', 'diasEntrega', 'diasEmAtraso', 'diasNaSST', 'noGeral',
   'localizacao', 'dataBilhete', 'diasBilhete', 'outrosBilhetes',
   'ultimoBilhete', 'diasUltimoBilhete', 'listaBilhetes',
+]);
+
+const ALLOWED_DADOS_DGST_KEYS = new Set([
+  'daem', 'daemRetificado', 'receita', 'valorPrevisto', 'finalidade',
+  'credenciado', 'numeroCredenciado', 'analistaCompleto', 'vistoriador',
+  'dataVistoria', 'tipoDocumentoGerado', 'statusPortal', 'parecerTexto',
+  'justificativaTexto', 'bilheteTexto', 'historicoPareceres',
+  'documentosAnexados', 'blocosRecebidos', 'ultimaSincronizacao',
 ]);
 
 const ALLOWED_ENDERECO_KEYS = new Set([
@@ -969,6 +1048,66 @@ function findNotificationRuleViolations(
         violations.push('invalid:detalhesSST.listaBilhetes');
       } else if (det.listaBilhetes.length > 0 && !isPlainObject(det.listaBilhetes[0])) {
         violations.push('invalid:detalhesSST.listaBilhetes[0]');
+      }
+    }
+  }
+
+  if ('dadosDgst' in data) {
+    if (!isPlainObject(data.dadosDgst)) {
+      violations.push('invalid:dadosDgst');
+    } else {
+      const dgst = data.dadosDgst;
+      const dgstKeys = Object.keys(dgst);
+      if (dgstKeys.length > 19) violations.push('invalid:dadosDgst_size');
+      for (const k of dgstKeys) {
+        if (!ALLOWED_DADOS_DGST_KEYS.has(k)) violations.push(`extra:dadosDgst.${k}`);
+      }
+      const dgstStrLimits: Record<string, number> = {
+        daem: 60,
+        daemRetificado: 60,
+        receita: 600,
+        valorPrevisto: 40,
+        finalidade: 240,
+        credenciado: 200,
+        numeroCredenciado: 60,
+        analistaCompleto: 160,
+        vistoriador: 160,
+        dataVistoria: 40,
+        tipoDocumentoGerado: 160,
+        statusPortal: 120,
+        parecerTexto: 2000,
+        justificativaTexto: 2000,
+        bilheteTexto: 2000,
+        ultimaSincronizacao: 64,
+      };
+      for (const [k, max] of Object.entries(dgstStrLimits)) {
+        if (k in dgst && (typeof dgst[k] !== 'string' || (dgst[k] as string).length > max)) {
+          violations.push(`invalid:dadosDgst.${k}`);
+        }
+      }
+      if ('historicoPareceres' in dgst) {
+        if (!Array.isArray(dgst.historicoPareceres) || dgst.historicoPareceres.length > 50) {
+          violations.push('invalid:dadosDgst.historicoPareceres');
+        } else if (dgst.historicoPareceres.length > 0 && !isPlainObject(dgst.historicoPareceres[0])) {
+          violations.push('invalid:dadosDgst.historicoPareceres[0]');
+        }
+      }
+      if ('documentosAnexados' in dgst) {
+        if (!Array.isArray(dgst.documentosAnexados) || dgst.documentosAnexados.length > 80) {
+          violations.push('invalid:dadosDgst.documentosAnexados');
+        } else if (dgst.documentosAnexados.length > 0 && !isPlainObject(dgst.documentosAnexados[0])) {
+          violations.push('invalid:dadosDgst.documentosAnexados[0]');
+        }
+      }
+      if ('blocosRecebidos' in dgst) {
+        if (!Array.isArray(dgst.blocosRecebidos) || dgst.blocosRecebidos.length > 10) {
+          violations.push('invalid:dadosDgst.blocosRecebidos');
+        } else if (
+          dgst.blocosRecebidos.length > 0 &&
+          (typeof dgst.blocosRecebidos[0] !== 'string' || dgst.blocosRecebidos[0].length > 40)
+        ) {
+          violations.push('invalid:dadosDgst.blocosRecebidos[0]');
+        }
       }
     }
   }

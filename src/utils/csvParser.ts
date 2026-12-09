@@ -1,5 +1,15 @@
 import { BuildingNotification, DocumentType, StatusType, SSTProcessDetails, BilheteItem } from '../types';
-import { formatDateBR, formatProcesso, formatCpfCnpj, adicionarDiasAData, getDiasPrazoPorTipo, calcularPrazoProcesso, isEmAnaliseStatus } from './helpers';
+import {
+  formatDateBR,
+  formatCpfCnpj,
+  getDiasPrazoPorTipo,
+  calcularPrazoProcesso,
+  isEmAnaliseStatus,
+  parseProcessoE27,
+  inferTipoProcessoPorCodigo,
+  inferObmPorMunicipio,
+  parseDgstAddress,
+} from './helpers';
 import { cleanProcessLinkValue, computeLinkBackfillUpdates } from './processLinks';
 
 /**
@@ -143,6 +153,18 @@ export function mapHeadersToIndexes(headers: string[], subHeaders?: string[]): R
       if (map.dataEntrada === undefined) map.dataEntrada = idx;
     }
 
+    // Coluna genérica "Data" / "Data Entrada" / "Data Protocolo" (ex: Relatório SCB/DGST: Seq.,Data,Processo,...)
+    if (
+      norm === 'data' ||
+      norm === 'dataentrada' ||
+      norm === 'datadeentrada' ||
+      norm === 'dtentrada' ||
+      norm === 'dataregistro' ||
+      norm === 'dataprotocolo'
+    ) {
+      if (map.dataEntrada === undefined) map.dataEntrada = idx;
+    }
+
     // ENTRADA DA OBM
     if (norm.includes('entradaobm') || (norm.includes('entrada') && (norm.includes('obm') || subNorm.includes('obm')))) {
       if (map.entradaOBM === undefined) map.entradaOBM = idx;
@@ -265,37 +287,37 @@ export function mapHeadersToIndexes(headers: string[], subHeaders?: string[]): R
 
     // Outros dados cadastrais opcionais
     if (norm.includes('obm') || norm.includes('unidade') || norm.includes('batalhao') || norm.includes('gbm')) {
-      if (!map.obm) map.obm = idx;
+      if (map.obm === undefined) map.obm = idx;
     }
-    if (norm.includes('endereco') || norm.includes('logradouro') || norm.includes('rua') || norm.includes('av')) {
-      if (!map.logradouro) map.logradouro = idx;
+    if (norm.includes('endereco') || norm.includes('logradouro') || norm.includes('rua') || norm === 'av' || norm.startsWith('avenida')) {
+      if (map.logradouro === undefined) map.logradouro = idx;
     }
     if (norm.includes('numend') || norm.includes('numeroend') || norm.includes('predial')) {
-      if (!map.numeroEndereco) map.numeroEndereco = idx;
+      if (map.numeroEndereco === undefined) map.numeroEndereco = idx;
     }
     if (norm.includes('bairro')) {
-      if (!map.bairro) map.bairro = idx;
+      if (map.bairro === undefined) map.bairro = idx;
     }
     if (norm.includes('cep')) {
-      if (!map.cep) map.cep = idx;
+      if (map.cep === undefined) map.cep = idx;
     }
     if (norm.includes('telefone') || norm.includes('contato') || norm.includes('tel') || norm.includes('celular')) {
-      if (!map.telefone) map.telefone = idx;
+      if (map.telefone === undefined) map.telefone = idx;
     }
     if (norm.includes('email') || norm.includes('correio')) {
-      if (!map.email) map.email = idx;
+      if (map.email === undefined) map.email = idx;
     }
     if (norm.includes('fiscal') || norm.includes('vistoriante') || norm.includes('militar')) {
-      if (!map.fiscal) map.fiscal = idx;
+      if (map.fiscal === undefined) map.fiscal = idx;
     }
     if (norm.includes('processoadm') || norm.includes('procadm')) {
-      if (!map.processoAdm) map.processoAdm = idx;
+      if (map.processoAdm === undefined) map.processoAdm = idx;
     }
     if (norm.includes('exigencia') || norm.includes('irregularidade') || norm.includes('itens')) {
-      if (!map.exigencias) map.exigencias = idx;
+      if (map.exigencias === undefined) map.exigencias = idx;
     }
     if (norm.includes('observacao') || norm.includes('obs') || norm.includes('parecer') || norm.includes('despacho')) {
-      if (!map.observacoes) map.observacoes = idx;
+      if (map.observacoes === undefined) map.observacoes = idx;
     }
   });
 
@@ -325,11 +347,12 @@ export function convertRowsToNotifications(
     return { items: [], warnings: ['A planilha deve conter pelo menos 1 linha de cabeçalho e 1 linha de dados.'] };
   }
 
-  // 1. Detect the real header row index (scanning first 10 rows for recognizable column names)
+  // 1. Detect the real header row index (scanning first 12 rows for recognizable column names)
   const KEYWORDS = [
     'processo', 'requerente', 'edificacao', 'tipo', 'codigo', 'codigosst',
     'database', 'origem', 'entradasst', 'entrada', 'situacao', 'status',
-    'cpf', 'cnpj', 'localizacao', 'bilhete', 'diretor', 'grafico', 'docgerado', 'pronto'
+    'cpf', 'cnpj', 'localizacao', 'bilhete', 'diretor', 'grafico', 'docgerado',
+    'pronto', 'endereco', 'seq'
   ];
 
   let headerRowIndex = 0;
@@ -396,8 +419,11 @@ export function convertRowsToNotifications(
     const rawRequerente = val(map.requerente, 5) || val(map.edificacao);
     const rawCpfCnpj = val(map.cpfOuCnpj, 6);
 
-    // CRITICAL: Filter out empty or template rows!
-    const procDigits = rawProc.replace(/[^\d]/g, '');
+    // CRITICAL: Filter out empty or template rows and footer lines (ex: ",Total: 493")!
+    const parsedE27 = parseProcessoE27(rawProc);
+    const procDigits = parsedE27
+      ? String(parsedE27.numero)
+      : rawProc.replace(/[^\d]/g, '');
     const cleanReq = rawRequerente.replace(/[-_\s]/g, '');
 
     if (!procDigits && !cleanReq) {
@@ -445,46 +471,101 @@ export function convertRowsToNotifications(
     const rawNoGeral = val(map.noGeral, 32);
     const rawLocalizacao = val(map.localizacao, 33);
 
-    // Number & Processo format (ex: 00075)
+    // Number & Processo format (reconhece E27/PROC/COD/ANO ou legado 00075)
     let parsedNumber = startNumber + items.length;
     let processoStr = '';
-    if (procDigits) {
+    if (parsedE27?.isE27 && parsedE27.formattedE27) {
+      parsedNumber = parsedE27.numero;
+      processoStr = parsedE27.formattedE27;
+    } else if (procDigits) {
       parsedNumber = parseInt(procDigits, 10);
       processoStr = procDigits.padStart(5, '0');
     } else if (rawProc) {
       processoStr = rawProc;
     }
 
+    const codigoFinal = rawCodigo || parsedE27?.codigo || '';
+    const tipoFinal = rawTipo || (codigoFinal ? inferTipoProcessoPorCodigo(codigoFinal) : '');
+    const dataBaseFinal = rawDataBase || (tipoFinal ? String(getDiasPrazoPorTipo(tipoFinal)) : '');
+
     // Format Dates (DD/MM/AAAA) - Apenas se houver data fornecida no CSV
     const rawEntrada = rawEntradaSST || rawEntradaOBM;
-    const dataEntradaFormatada = rawEntrada ? formatDateBR(rawEntrada) : '';
+    const rawEntradaFmt = rawEntrada ? formatDateBR(rawEntrada) : '';
+    const dataEntradaFormatada = rawEntradaFmt && rawEntradaFmt !== '-' ? rawEntradaFmt : '';
 
-    // Status (AGUARDANDO e RETORNANDO são sub-status de EM ANÁLISE)
+    const cleanDataProntoInput = /total\s*:/i.test(rawDataPronto) ? '' : rawDataPronto;
+    const rawProntoFmt =
+      cleanDataProntoInput && cleanDataProntoInput !== '-' && cleanDataProntoInput !== '- - - -'
+        ? formatDateBR(cleanDataProntoInput)
+        : '';
+    const dataProntoFormatada =
+      rawProntoFmt && rawProntoFmt !== '-' && /\d{2}\/\d{2}\/\d{4}/.test(rawProntoFmt)
+        ? rawProntoFmt
+        : '';
+
+    // Status (AGUARDANDO e RETORNANDO são sub-status de EM ANÁLISE; Pronto preenchido no SCB indica PRONTO)
     const statusFinal: StatusType = (
-      !rawSituacao || isEmAnaliseStatus(rawSituacao) ? 'EM ANÁLISE' : rawSituacao
+      rawSituacao
+        ? isEmAnaliseStatus(rawSituacao)
+          ? 'EM ANÁLISE'
+          : rawSituacao
+        : dataProntoFormatada
+        ? 'PRONTO'
+        : 'EM ANÁLISE'
     ) as StatusType;
+    const situacaoFinal = rawSituacao || (dataProntoFormatada ? 'PRONTO' : '');
+    const localizacaoFinal =
+      rawLocalizacao ||
+      (dataProntoFormatada ? 'PRONTO' : parsedE27?.isE27 ? 'PROTOCOLO' : '');
 
     // Document Type baseado no tipo informado
     let docTypeFinal: DocumentType = 'Notificação';
-    const tipoLower = (rawTipo || '').toLowerCase();
+    const tipoLower = (tipoFinal || '').toLowerCase();
     if (tipoLower.includes('infracao') || tipoLower.includes('infração')) docTypeFinal = 'Auto de Infração';
     else if (tipoLower.includes('interd')) docTypeFinal = 'Interdição';
     else if (tipoLower.includes('tac')) docTypeFinal = 'TAC';
     else if (tipoLower.includes('preventiv')) docTypeFinal = 'Notificação Preventiva';
 
-    // OBM Unit (apenas o que estiver na planilha)
-    const obmNome = rawOrigem || (val(map.obm) || '');
-
-    // Endereço / Localização (apenas dados presentes na planilha, sem inventar)
+    // Endereço / Localização (se vier em coluna única de Endereço, extrai logradouro, nº, bairro, município e CEP)
     const rawEndereco = val(map.logradouro) || '';
     const rawNumEnd = val(map.numeroEndereco) || '';
-    const bairro = val(map.bairro) || '';
-    const municipio = val(map.municipio) || (rawOrigem || '');
+    const rawBairro = val(map.bairro) || '';
+    const rawMunicipio = val(map.municipio) || '';
+    const rawCep = val(map.cep) || '';
+
+    let logradouroFinal = rawEndereco;
+    let numeroEndFinal = rawNumEnd;
+    let bairro = rawBairro;
+    let municipio = rawMunicipio || rawOrigem || '';
+    let cepFinal = rawCep;
+
+    const shouldParseCombinedAddress =
+      Boolean(rawEndereco) &&
+      map.numeroEndereco === undefined &&
+      map.bairro === undefined &&
+      map.municipio === undefined;
+
+    if (shouldParseCombinedAddress) {
+      const parsedAddr = parseDgstAddress(rawEndereco, rawOrigem || 'Angra dos Reis');
+      if (parsedAddr.logradouro) logradouroFinal = parsedAddr.logradouro;
+      if (parsedAddr.numero) numeroEndFinal = parsedAddr.numero;
+      if (parsedAddr.bairro) bairro = parsedAddr.bairro;
+      if (parsedAddr.municipio) municipio = parsedAddr.municipio;
+      if (parsedAddr.cep && !cepFinal) cepFinal = parsedAddr.cep;
+    }
+
+    const origemFinal =
+      rawOrigem ||
+      (municipio ? municipio.toUpperCase() : parsedE27?.isE27 ? 'ANGRA DOS REIS' : '');
+    const obmNome =
+      val(map.obm) ||
+      rawOrigem ||
+      (parsedE27?.isE27 || municipio ? inferObmPorMunicipio(municipio || origemFinal) : '');
 
     // Fiscal (apenas dados presentes na planilha)
     const fiscal = val(map.fiscal) || '';
     const matricula = val(map.matriculaFiscal) || '';
-    const processoAdm = val(map.processoAdm) || '';
+    const processoAdm = val(map.processoAdm) || (parsedE27?.isE27 && parsedE27.formattedE27 ? parsedE27.formattedE27 : '');
 
     // Exigências (apenas se fornecidas na planilha)
     let exigencias: string[] = [];
@@ -537,16 +618,16 @@ export function convertRowsToNotifications(
     }
 
     const sstDetails: SSTProcessDetails = {
-      codigo: rawCodigo || '',
-      dataBase: rawDataBase || '',
-      entradaSST: rawEntradaSST || '',
-      entradaOBM: rawEntradaOBM || '',
+      codigo: codigoFinal,
+      dataBase: dataBaseFinal,
+      entradaSST: dataEntradaFormatada || rawEntradaSST || '',
+      entradaOBM: rawEntradaOBM || (parsedE27?.isE27 ? dataEntradaFormatada : ''),
       diasEntrada: rawDiasEntrada || '',
       processoAntigo: cleanProcessLinkValue(rawProcAntigo),
       numDocAntigo: cleanProcessLinkValue(rawDocAntigo),
       envioDirDivisao: rawEnvioDivisao || '',
       diasEnvioDivisao: rawDiasEnvio || '',
-      situacao: rawSituacao || '',
+      situacao: situacaoFinal,
       bilhetes: rawBilhetes || '',
       dataBilhete: rawBilhetes || '',
       diasBilhetes: rawDiasBilhetes || '',
@@ -563,20 +644,20 @@ export function convertRowsToNotifications(
       situacaoDocGerado: rawSituacaoDoc || '',
       previsaoPronto: rawPrevisao || '',
       diasPrevisao: val(map.diasPrevisao) || '',
-      dataPronto: rawDataPronto || '',
+      dataPronto: dataProntoFormatada || rawDataPronto || '',
       processoSeguinte: cleanProcessLinkValue(rawProcSeguinte),
       dataEntregue: rawDataEntregue || '',
       diasEntrega: rawDiasEntrega || '',
       diasEmAtraso: rawDiasAtraso || '',
       diasNaSST: rawDiasSST || '',
       noGeral: rawNoGeral || '',
-      localizacao: rawLocalizacao || '',
+      localizacao: localizacaoFinal,
     };
 
     const prazoCalc = calcularPrazoProcesso({
       dataEntrada: dataEntradaFormatada || undefined,
-      tipoProcesso: rawTipo || undefined,
-      status: rawSituacao || undefined,
+      tipoProcesso: tipoFinal || undefined,
+      status: statusFinal || undefined,
       detalhesSST: sstDetails,
     });
     const dataTramiteFormatada = prazoCalc.dataLimiteBR !== '-' ? prazoCalc.dataLimiteBR : null;
@@ -589,23 +670,32 @@ export function convertRowsToNotifications(
         data: dataEntradaFormatada,
         autor: 'Importação CSV',
         acao: 'Entrada Registrada',
-        detalhes: `Entrada registrada em ${dataEntradaFormatada}.${rawTipo ? ` Tipo: ${rawTipo}.` : ''}${rawOrigem ? ` Origem: ${rawOrigem}.` : ''}`,
+        detalhes: `Entrada registrada em ${dataEntradaFormatada}.${tipoFinal ? ` Tipo: ${tipoFinal}.` : ''}${origemFinal ? ` Origem: ${origemFinal}.` : ''}${dataProntoFormatada ? ` Pronto em ${dataProntoFormatada}.` : ''}`,
       });
     }
 
-    const safeProcPart = (processoStr || String(rowIdx)).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
     const yearMatch = dataEntradaFormatada.match(/(\d{4})/);
-    const anoExercicioInferido = yearMatch ? yearMatch[1] : String(new Date().getFullYear());
+    const anoExercicioInferido =
+      parsedE27?.ano || (yearMatch ? yearMatch[1] : String(new Date().getFullYear()));
+    const safeProcPart = parsedE27?.isE27
+      ? `${String(parsedNumber).padStart(5, '0')}-${codigoFinal || '00000'}-${anoExercicioInferido}`
+      : `${(processoStr || String(rowIdx)).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40)}-${Date.now()}-${rowIdx}`;
 
     const item: BuildingNotification = {
-      id: `proc-${safeProcPart}-${Date.now()}-${rowIdx}`,
+      id: `proc-${safeProcPart}`,
       numero: parsedNumber,
       processo: processoStr || undefined,
-      codigoDocumento: processoStr ? `Processo nº ${processoStr}` : (rawCodigo ? `Código: ${rawCodigo}` : 'S/N'),
+      codigoDocumento: parsedE27?.isE27 && parsedE27.formattedE27
+        ? `Processo ${parsedE27.formattedE27}`
+        : processoStr
+        ? `Processo nº ${processoStr}`
+        : codigoFinal
+        ? `Código: ${codigoFinal}`
+        : 'S/N',
       edificacao: requerenteFinal,
       requerente: requerenteFinal,
-      tipoProcesso: rawTipo || '',
-      origem: rawOrigem || '',
+      tipoProcesso: tipoFinal,
+      origem: origemFinal,
       status: statusFinal,
       tipoDocumento: docTypeFinal,
       obm: obmNome,
@@ -616,10 +706,11 @@ export function convertRowsToNotifications(
       oculto: false,
       detalhesSST: sstDetails,
       endereco: {
-        logradouro: rawEndereco,
-        numero: rawNumEnd,
+        logradouro: logradouroFinal,
+        numero: numeroEndFinal,
         bairro,
         municipio,
+        ...(cepFinal ? { cep: cepFinal } : {}),
       },
       proprietario: {
         nomeOuRazaoSocial: requerenteFinal,

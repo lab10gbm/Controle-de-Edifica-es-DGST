@@ -36,7 +36,8 @@ export const ImportCsvModal: React.FC<ImportCsvModalProps> = ({
   currentCount,
 }) => {
   const [inputMode, setInputMode] = useState<'upload' | 'paste'>('upload');
-  const [replaceMode, setReplaceMode] = useState<boolean>(true); // true = replace, false = append
+  const [replaceMode, setReplaceMode] = useState<boolean>(false); // false = append (padrão seguro), true = replace
+  const [confirmReplaceAll, setConfirmReplaceAll] = useState<boolean>(false);
   const [csvContent, setCsvContent] = useState<string>('');
   const [fileName, setFileName] = useState<string>('');
   const [detectedDgst, setDetectedDgst] = useState<boolean>(false);
@@ -116,9 +117,15 @@ export const ImportCsvModal: React.FC<ImportCsvModalProps> = ({
     document.body.removeChild(a);
   };
 
+  const needsReplaceConfirmation = replaceMode && currentCount > 0;
+  const canConfirmImport =
+    previewItems.length > 0 && (!needsReplaceConfirmation || confirmReplaceAll);
+
   const handleConfirmImport = () => {
-    if (previewItems.length === 0) return;
+    if (!canConfirmImport) return;
     onImport(previewItems, replaceMode);
+    setConfirmReplaceAll(false);
+    setReplaceMode(false);
     onClose();
   };
 
@@ -206,31 +213,61 @@ export const ImportCsvModal: React.FC<ImportCsvModalProps> = ({
             </div>
 
             {/* Replace / Merge Choice */}
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="text-slate-500 font-medium">Modo de Gravação:</span>
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input
                   type="radio"
                   name="replaceMode"
-                  checked={replaceMode}
-                  onChange={() => setReplaceMode(true)}
+                  checked={!replaceMode}
+                  onChange={() => {
+                    setReplaceMode(false);
+                    setConfirmReplaceAll(false);
+                  }}
                   className="text-emerald-600 focus:ring-emerald-500"
                 />
-                <span className="text-slate-700 font-semibold">Substituir todos ({currentCount} existentes)</span>
+                <span className="text-emerald-800 font-semibold">Adicionar/Acrescentar (Seguro)</span>
               </label>
               <span className="text-slate-300">|</span>
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input
                   type="radio"
                   name="replaceMode"
-                  checked={!replaceMode}
-                  onChange={() => setReplaceMode(false)}
-                  className="text-emerald-600 focus:ring-emerald-500"
+                  checked={replaceMode}
+                  onChange={() => {
+                    setReplaceMode(true);
+                    setConfirmReplaceAll(false);
+                  }}
+                  className="text-rose-600 focus:ring-rose-500"
                 />
-                <span className="text-slate-700">Adicionar/Acrescentar</span>
+                <span className={replaceMode ? 'text-rose-700 font-semibold' : 'text-slate-600'}>
+                  Substituir todos ({currentCount} existentes)
+                </span>
               </label>
             </div>
           </div>
+
+          {needsReplaceConfirmation && (
+            <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl space-y-2 text-xs text-rose-900">
+              <div className="flex items-start gap-2 font-bold text-rose-800">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>
+                  Atenção: o modo &quot;Substituir todos&quot; apaga os {currentCount} processos existentes antes de gravar esta planilha.
+                </span>
+              </div>
+              <label className="flex items-center gap-2 pl-6 cursor-pointer select-none font-medium text-rose-900">
+                <input
+                  type="checkbox"
+                  checked={confirmReplaceAll}
+                  onChange={(e) => setConfirmReplaceAll(e.target.checked)}
+                  className="rounded border-rose-300 text-rose-700 focus:ring-rose-500"
+                />
+                <span>
+                  Confirmo que quero apagar os {currentCount} processos atuais e substituir pelo arquivo importado (para apenas somar, escolha &quot;Adicionar/Acrescentar&quot;).
+                </span>
+              </label>
+            </div>
+          )}
 
           {/* Upload Area */}
           {inputMode === 'upload' ? (
@@ -352,10 +389,10 @@ export const ImportCsvModal: React.FC<ImportCsvModalProps> = ({
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200">
-                      <th className="p-2 text-center w-20">Processo</th>
+                      <th className="p-2 text-center whitespace-nowrap">Processo</th>
                       <th className="p-2">Requerente</th>
                       <th className="p-2">Tipo – Origem</th>
-                      <th className="p-2">Data Entrada</th>
+                      <th className="p-2 whitespace-nowrap">Data Entrada</th>
                       <th className="p-2">Status</th>
                       <th className="p-2">DOC. GERADO</th>
                       <th className="p-2">Localização</th>
@@ -364,7 +401,7 @@ export const ImportCsvModal: React.FC<ImportCsvModalProps> = ({
                   <tbody className="divide-y divide-slate-100">
                     {previewItems.slice(0, 5).map((item, idx) => (
                       <tr key={idx} className="hover:bg-slate-50/70">
-                        <td className="p-2 text-center font-mono font-bold text-slate-900">
+                        <td className="p-2 text-center font-mono font-bold text-slate-900 whitespace-nowrap">
                           {formatProcesso(item.processo !== undefined ? item.processo : item.numero, { codigo: item.detalhesSST?.codigo, ano: item.anoExercicio })}
                         </td>
                         <td className="p-2 font-medium text-slate-900 uppercase">
@@ -373,16 +410,16 @@ export const ImportCsvModal: React.FC<ImportCsvModalProps> = ({
                         <td className="p-2 text-slate-600 text-[11px]">
                           {item.tipoProcesso || 'Processo'} – {item.origem || item.obm}
                         </td>
-                        <td className="p-2 font-mono text-slate-600">
+                        <td className="p-2 font-mono text-slate-600 whitespace-nowrap">
                           {formatDateBR(item.dataEntrada || item.dataExpedicao)}
                         </td>
-                        <td className="p-2">
+                        <td className="p-2 whitespace-nowrap">
                           <span className="font-medium text-slate-800">{item.status}</span>
                         </td>
-                        <td className="p-2 font-mono font-bold text-slate-800">
-                          {item.detalhesSST?.docGerado || '—'}
+                        <td className="p-2 font-mono font-bold text-slate-800 whitespace-nowrap">
+                          {item.detalhesSST?.docGerado || (item.detalhesSST?.dataPronto ? `Pronto ${item.detalhesSST.dataPronto}` : '—')}
                         </td>
-                        <td className="p-2 font-medium text-slate-700">
+                        <td className="p-2 font-medium text-slate-700 whitespace-nowrap">
                           {item.detalhesSST?.localizacao || 'PROTOCOLO'}
                         </td>
                       </tr>
@@ -406,11 +443,13 @@ export const ImportCsvModal: React.FC<ImportCsvModalProps> = ({
 
           <button
             type="button"
-            disabled={previewItems.length === 0}
+            disabled={!canConfirmImport}
             onClick={handleConfirmImport}
-            className={`inline-flex items-center gap-2 px-5 py-2 text-xs font-bold text-white rounded-lg shadow-sm transition-colors cursor-pointer ${
-              previewItems.length > 0
-                ? 'bg-emerald-700 hover:bg-emerald-800 active:bg-emerald-900 cursor-pointer'
+            className={`inline-flex items-center gap-2 px-5 py-2 text-xs font-bold text-white rounded-lg shadow-sm transition-colors ${
+              canConfirmImport
+                ? replaceMode
+                  ? 'bg-rose-700 hover:bg-rose-800 active:bg-rose-900 cursor-pointer'
+                  : 'bg-emerald-700 hover:bg-emerald-800 active:bg-emerald-900 cursor-pointer'
                 : 'bg-slate-300 cursor-not-allowed opacity-60'
             }`}
           >

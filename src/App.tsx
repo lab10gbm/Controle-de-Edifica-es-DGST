@@ -50,7 +50,23 @@ import {
   ClipboardList,
   RefreshCw,
   Stethoscope,
+  Radio,
+  CheckCircle2,
 } from 'lucide-react';
+import {
+  DgstInboxModal,
+  DgstActivityLogItem,
+  PendingNewDgstGroup,
+} from './components/DgstInboxModal';
+import {
+  DgstIngestQueueItem,
+  buildNewNotificationFromDgst,
+  findMatchingProcessForDgst,
+  getDgstBlockLabel,
+  mergeDgstIntoNotification,
+  mergeParsedDgstPayloads,
+  parseDgstTampermonkeyPayload,
+} from './utils/dgstTampermonkey';
 import { FiscalizacaoRecord } from './types/fiscalizacao';
 import { ProcessTextTemplate } from './types/textTemplate';
 import { MinutaAndamentoItem } from './types/minuta';
@@ -173,6 +189,7 @@ export default function App() {
   // Cloud Notifications State
   const [notifications, setNotifications] = useState<BuildingNotification[]>([]);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [hasInitialNotificationsLoaded, setHasInitialNotificationsLoaded] = useState<boolean>(false);
   const [diagnosticReport, setDiagnosticReport] = useState<FirestoreDiagnosticReport | null>(null);
   const [isRunningDiagnostic, setIsRunningDiagnostic] = useState<boolean>(false);
   const [isForcingServerRead, setIsForcingServerRead] = useState<boolean>(false);
@@ -384,6 +401,7 @@ export default function App() {
       setNotifications(merged);
       if (markSynced) {
         setIsSyncing(false);
+        setHasInitialNotificationsLoaded(true);
       }
     };
 
@@ -399,6 +417,7 @@ export default function App() {
           (err) => {
             if (cancelled) return;
             setIsSyncing(false);
+            setHasInitialNotificationsLoaded(true);
             setFatalError(err);
           },
           ({ fromCache }) => {
@@ -413,9 +432,11 @@ export default function App() {
       if (targetYears.length === 0) {
         setNotifications([]);
         setIsSyncing(false);
+        setHasInitialNotificationsLoaded(true);
       }
     } catch (err) {
       setIsSyncing(false);
+      setHasInitialNotificationsLoaded(true);
       setFatalError(err instanceof Error ? err : new Error(String(err)));
     }
 
@@ -831,6 +852,16 @@ export default function App() {
   const [deletingRecord, setDeletingRecord] = useState<BuildingNotification | null>(null);
   const [isDeletingSingle, setIsDeletingSingle] = useState(false);
 
+  // Tampermonkey DGST Receiver State
+  const [isDgstInboxModalOpen, setIsDgstInboxModalOpen] = useState(false);
+  const [dgstInboxInitialTab, setDgstInboxInitialTab] = useState<
+    'pendentes' | 'historico' | 'script'
+  >('pendentes');
+  const [dgstSseConnected, setDgstSseConnected] = useState(false);
+  const [pendingDgstGroups, setPendingDgstGroups] = useState<PendingNewDgstGroup[]>([]);
+  const [dgstActivityLogs, setDgstActivityLogs] = useState<DgstActivityLogItem[]>([]);
+  const processedDgstQueueIdsRef = useRef<Set<string>>(new Set());
+
   // Toast System
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -932,7 +963,9 @@ export default function App() {
             cleanProcessLinkValue(item.detalhesSST?.processoAntigo).toLowerCase().includes(term) ||
             cleanProcessLinkValue(item.detalhesSST?.numDocAntigo).toLowerCase().includes(term) ||
             cleanProcessLinkValue(item.detalhesSST?.processoSeguinte).toLowerCase().includes(term) ||
-            cleanProcessLinkValue(item.detalhesSST?.docGerado).toLowerCase().includes(term);
+            cleanProcessLinkValue(item.detalhesSST?.docGerado).toLowerCase().includes(term) ||
+            (item.dadosDgst?.daem || '').toLowerCase().includes(term) ||
+            (item.dadosDgst?.daemRetificado || '').toLowerCase().includes(term);
 
           if (
             !matchEdificacao &&
@@ -1489,6 +1522,417 @@ export default function App() {
     }
   };
 
+  // ── Receptor DGST em segundo plano (Tampermonkey -> SSE / Fila) ───────────
+  const ackDgstQueueIds = useCallback(async (ids: string[]) => {
+    await Promise.all(
+      ids.map((id) =>
+        fetch(`/api/dgst/ack/${encodeURIComponent(id)}`, { method: 'POST' }).catch(() => {})
+      )
+    );
+  }, []);
+
+  const processIncomingDgstItem = useCallback(
+    async (item: DgstIngestQueueItem) => {
+      if (!item?.id || !item.payload) return;
+      if (processedDgstQueueIdsRef.current.has(item.id)) return;
+      processedDgstQueueIdsRef.current.add(item.id);
+
+      const {
+        effectiveUid: activeUid,
+        canAccessDatabase: activeAccess,
+        notifications: currentList,
+        selectedYear: selYear,
+        currentYear: curYear,
+      } = latestActionContextRef.current;
+
+      if (!activeAccess || !activeUid) {
+        processedDgstQueueIdsRef.current.delete(item.id);
+        return;
+      }
+
+      try {
+        const parsed = parseDgstTampermonkeyPayload(item.payload);
+        let { match } = findMatchingProcessForDgst(parsed, currentList);
+
+        // Busca cruzada no Firestore se o processo pertencer a outro exercício diferente do selecionado
+        if (!match && parsed.ano && selYear !== 'TODOS' && selYear !== parsed.ano) {
+          const otherYearRecords = await fetchNotificationsForYearOnce(
+            activeUid,
+            parsed.ano,
+            true
+          ).catch(() => []);
+          if (otherYearRecords.length > 0) {
+            match = findMatchingProcessForDgst(parsed, otherYearRecords).match;
+          }
+        }
+
+        if (!match && !parsed.ano && parsed.daem && selYear !== 'TODOS' && selYear !== curYear) {
+          const currentYearRecords = await fetchNotificationsForYearOnce(
+            activeUid,
+            curYear,
+            true
+          ).catch(() => []);
+          if (currentYearRecords.length > 0) {
+            match = findMatchingProcessForDgst(parsed, currentYearRecords).match;
+          }
+        }
+
+        const procLabel =
+          parsed.e27Processo ||
+          (parsed.numero > 0
+            ? `${parsed.numero}/${parsed.ano || selYear || curYear}`
+            : parsed.daem
+            ? `DAEM ${parsed.daem}`
+            : 'Sem número');
+
+        if (match) {
+          const { updated, changes } = mergeDgstIntoNotification(match, parsed);
+          const fallbackYear = parsed.ano || (selYear === 'TODOS' ? curYear : selYear);
+          const targetYear = inferAnoExercicio(updated, fallbackYear);
+          const prevYear = inferAnoExercicio(match, targetYear);
+
+          await saveNotificationToFirestore(activeUid, updated, true, targetYear, prevYear);
+          await ackDgstQueueIds([item.id]);
+
+          const blocoLabel = parsed.blocosDetectados.map(getDgstBlockLabel).join(' + ');
+          setDgstActivityLogs((prev) =>
+            [
+              {
+                id: `dgst-act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                timestamp: new Date().toLocaleTimeString('pt-BR', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                }),
+                action: 'updated' as const,
+                processoLabel: formatProcessoNumeroAno(updated.processo ?? updated.numero, {
+                  ano: updated.anoExercicio,
+                  dataRef: updated.dataEntrada || updated.dataExpedicao,
+                }),
+                targetId: updated.id,
+                targetYear,
+                blocoLabel,
+                requerente: updated.requerente || updated.edificacao || '-',
+                changes: changes.length > 0 ? changes : ['Dados conferidos sem divergências'],
+              },
+              ...prev,
+            ].slice(0, 60)
+          );
+
+          addToast(
+            'success',
+            `DGST recebido: ${procLabel} atualizado`,
+            changes.length > 0
+              ? changes.slice(0, 3).join(' · ')
+              : `${blocoLabel} integrado ao processo existente.`
+          );
+          return;
+        }
+
+        // Processo não localizado -> agrupa pendente para confirmação antes de cadastrar
+        const groupKey =
+          parsed.numero > 0 && parsed.ano
+            ? `num:${parsed.numero}:${parsed.ano}`
+            : parsed.daem
+            ? `daem:${parsed.daem.replace(/\s+/g, '')}`
+            : parsed.numero > 0
+            ? `numonly:${parsed.numero}`
+            : `item:${item.id}`;
+
+        setPendingDgstGroups((prev) => {
+          const idx = prev.findIndex((g) => g.groupKey === groupKey);
+          if (idx >= 0) {
+            const existingGroup = prev[idx];
+            const nextGroup: PendingNewDgstGroup = {
+              ...existingGroup,
+              queueIds: existingGroup.queueIds.includes(item.id)
+                ? existingGroup.queueIds
+                : [...existingGroup.queueIds, item.id],
+              receivedAt: item.receivedAt || existingGroup.receivedAt,
+              parsed: mergeParsedDgstPayloads(existingGroup.parsed, parsed),
+            };
+            const copy = [...prev];
+            copy[idx] = nextGroup;
+            return copy;
+          }
+          return [
+            {
+              groupKey,
+              queueIds: [item.id],
+              receivedAt: item.receivedAt || new Date().toISOString(),
+              parsed,
+            },
+            ...prev,
+          ];
+        });
+
+        addToast(
+          'warning',
+          `Processo DGST não localizado (${procLabel})`,
+          'Abra o Receptor DGST para revisar e confirmar antes de cadastrar.'
+        );
+      } catch (err) {
+        processedDgstQueueIdsRef.current.delete(item.id);
+        const msg = err instanceof Error ? err.message : String(err);
+        addToast('warning', 'Falha ao processar envio do DGST', msg);
+      }
+    },
+    [ackDgstQueueIds, addToast]
+  );
+
+  useEffect(() => {
+    if (!canAccessDatabase || !effectiveUid || !hasInitialNotificationsLoaded) return;
+
+    let cancelled = false;
+
+    fetch('/api/dgst/pending')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data || !Array.isArray(data.items)) return;
+        for (const item of data.items as DgstIngestQueueItem[]) {
+          void processIncomingDgstItem(item);
+        }
+      })
+      .catch(() => {
+        // servidor pode estar em atualização momentânea
+      });
+
+    const eventSource = new EventSource('/api/dgst/stream');
+
+    const handleReady = () => {
+      if (!cancelled) setDgstSseConnected(true);
+    };
+
+    const handleIngest = (ev: MessageEvent) => {
+      if (cancelled) return;
+      try {
+        const item = JSON.parse(ev.data) as DgstIngestQueueItem;
+        void processIncomingDgstItem(item);
+      } catch {
+        // ignora payload inválido
+      }
+    };
+
+    eventSource.onopen = handleReady;
+    eventSource.addEventListener('ready', handleReady);
+    eventSource.addEventListener('dgst-ingest', handleIngest as EventListener);
+    eventSource.onerror = () => {
+      if (!cancelled) setDgstSseConnected(false);
+    };
+
+    return () => {
+      cancelled = true;
+      setDgstSseConnected(false);
+      eventSource.removeEventListener('ready', handleReady);
+      eventSource.removeEventListener('dgst-ingest', handleIngest as EventListener);
+      eventSource.close();
+    };
+  }, [canAccessDatabase, effectiveUid, hasInitialNotificationsLoaded, processIncomingDgstItem]);
+
+  const handleConfirmCreateNewFromDgst = useCallback(
+    async (
+      group: PendingNewDgstGroup,
+      overrides: { tipoProcesso: string; localizacao: string }
+    ) => {
+      if (!canAccessDatabase || !effectiveUid) return;
+      const fallbackYear = selectedYear === 'TODOS' ? currentYear : selectedYear;
+      const draft = buildNewNotificationFromDgst(group.parsed, effectiveUid, fallbackYear);
+      const nextDet = {
+        ...(draft.detalhesSST || {}),
+        localizacao: overrides.localizacao || draft.detalhesSST?.localizacao || 'PROTOCOLO',
+      };
+      const nextTipo =
+        overrides.tipoProcesso || draft.tipoProcesso || 'CERTIFICADO DE APROVAÇÃO';
+      const prazoCalc = calcularPrazoProcesso({
+        dataEntrada: draft.dataEntrada,
+        tipoProcesso: nextTipo,
+        status: draft.status,
+        detalhesSST: nextDet,
+      });
+
+      const finalRecord: BuildingNotification = {
+        ...draft,
+        tipoProcesso: nextTipo,
+        detalhesSST: nextDet,
+        dataValidade:
+          prazoCalc.dataLimiteBR && prazoCalc.dataLimiteBR !== '-'
+            ? prazoCalc.dataLimiteBR
+            : draft.dataValidade,
+        dataTramite:
+          prazoCalc.dataLimiteBR && prazoCalc.dataLimiteBR !== '-'
+            ? prazoCalc.dataLimiteBR
+            : draft.dataTramite,
+      };
+
+      const targetYear = inferAnoExercicio(finalRecord, fallbackYear);
+      const saved = await saveNotificationToFirestore(
+        effectiveUid,
+        finalRecord,
+        false,
+        targetYear
+      );
+      await ackDgstQueueIds(group.queueIds);
+      setPendingDgstGroups((prev) => prev.filter((g) => g.groupKey !== group.groupKey));
+
+      const procLabel = formatProcessoNumeroAno(saved.processo ?? saved.numero, {
+        ano: saved.anoExercicio,
+        dataRef: saved.dataEntrada || saved.dataExpedicao,
+      });
+
+      setDgstActivityLogs((prev) =>
+        [
+          {
+            id: `dgst-new-${Date.now()}`,
+            timestamp: new Date().toLocaleTimeString('pt-BR', {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+            action: 'created' as const,
+            processoLabel: procLabel,
+            targetId: saved.id,
+            targetYear,
+            blocoLabel: group.parsed.blocosDetectados.map(getDgstBlockLabel).join(' + '),
+            requerente: saved.requerente || saved.edificacao || '-',
+            changes: [`Cadastrado em ${targetYear}`, nextTipo, nextDet.localizacao || 'PROTOCOLO'],
+          },
+          ...prev,
+        ].slice(0, 60)
+      );
+
+      if (selectedYear !== 'TODOS' && targetYear !== selectedYear) {
+        setSelectedYear(targetYear);
+      }
+
+      addToast(
+        'success',
+        `Processo ${procLabel} cadastrado!`,
+        `${saved.requerente || saved.edificacao} salvo no Firestore (${targetYear}).`
+      );
+    },
+    [ackDgstQueueIds, addToast, canAccessDatabase, currentYear, effectiveUid, selectedYear]
+  );
+
+  const handleLinkPendingToExisting = useCallback(
+    async (group: PendingNewDgstGroup, target: BuildingNotification) => {
+      if (!canAccessDatabase || !effectiveUid) return;
+      const { updated, changes } = mergeDgstIntoNotification(target, group.parsed);
+      const fallbackYear = selectedYear === 'TODOS' ? currentYear : selectedYear;
+      const targetYear = inferAnoExercicio(updated, fallbackYear);
+      const prevYear = inferAnoExercicio(target, targetYear);
+
+      await saveNotificationToFirestore(effectiveUid, updated, true, targetYear, prevYear);
+      await ackDgstQueueIds(group.queueIds);
+      setPendingDgstGroups((prev) => prev.filter((g) => g.groupKey !== group.groupKey));
+
+      const procLabel = formatProcessoNumeroAno(updated.processo ?? updated.numero, {
+        ano: updated.anoExercicio,
+        dataRef: updated.dataEntrada || updated.dataExpedicao,
+      });
+
+      setDgstActivityLogs((prev) =>
+        [
+          {
+            id: `dgst-link-${Date.now()}`,
+            timestamp: new Date().toLocaleTimeString('pt-BR', {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+            action: 'updated' as const,
+            processoLabel: procLabel,
+            targetId: updated.id,
+            targetYear,
+            blocoLabel: group.parsed.blocosDetectados.map(getDgstBlockLabel).join(' + '),
+            requerente: updated.requerente || updated.edificacao || '-',
+            changes: changes.length > 0 ? changes : ['Vinculado manualmente ao processo'],
+          },
+          ...prev,
+        ].slice(0, 60)
+      );
+
+      addToast(
+        'success',
+        `Dados DGST vinculados a ${procLabel}`,
+        changes.slice(0, 3).join(' · ') || 'Processo atualizado com sucesso.'
+      );
+    },
+    [ackDgstQueueIds, addToast, canAccessDatabase, currentYear, effectiveUid, selectedYear]
+  );
+
+  const handleDismissPendingDgst = useCallback(
+    async (group: PendingNewDgstGroup) => {
+      await ackDgstQueueIds(group.queueIds);
+      setPendingDgstGroups((prev) => prev.filter((g) => g.groupKey !== group.groupKey));
+      const procLabel =
+        group.parsed.e27Processo ||
+        (group.parsed.numero > 0
+          ? `${group.parsed.numero}/${group.parsed.ano || currentYear}`
+          : group.parsed.daem || 'Sem número');
+
+      setDgstActivityLogs((prev) =>
+        [
+          {
+            id: `dgst-dismiss-${Date.now()}`,
+            timestamp: new Date().toLocaleTimeString('pt-BR', {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+            action: 'dismissed' as const,
+            processoLabel: procLabel,
+            blocoLabel: group.parsed.blocosDetectados.map(getDgstBlockLabel).join(' + '),
+            requerente: group.parsed.nomeEmpresarial || '-',
+            changes: ['Descartado pelo operador'],
+          },
+          ...prev,
+        ].slice(0, 60)
+      );
+
+      addToast('info', 'Envio DGST descartado', `${procLabel} não foi cadastrado.`);
+    },
+    [ackDgstQueueIds, addToast, currentYear]
+  );
+
+  const handleManualIngestJson = useCallback(
+    async (rawJson: string) => {
+      const parsedJson = JSON.parse(rawJson);
+      const res = await fetch('/api/dgst/ingest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ payload: parsedJson, source: 'manual_test' }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody?.error || `Erro HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      if (data?.item) {
+        await processIncomingDgstItem(data.item as DgstIngestQueueItem);
+      }
+    },
+    [processIncomingDgstItem]
+  );
+
+  const handleOpenExistingFromDgstLog = useCallback(
+    (targetId: string, targetYear?: string) => {
+      if (targetYear && selectedYear !== 'TODOS' && selectedYear !== targetYear) {
+        hasManualYearSelectionRef.current = true;
+        setSelectedYear(targetYear);
+      }
+      const found = latestActionContextRef.current.notifications.find((n) => n.id === targetId);
+      setIsDgstInboxModalOpen(false);
+      setActiveView('listagem');
+      if (found) {
+        setEditingRecord(found);
+        setIsRecordModalOpen(true);
+      } else {
+        addToast(
+          'info',
+          'Exercício selecionado',
+          'Localize o processo na listagem após o carregamento do ano correspondente.'
+        );
+      }
+    },
+    [addToast, selectedYear]
+  );
+
   // ── Diagnóstico e Leitura Direta do Servidor ─────────────────────────────
   const handleForceServerRefresh = useCallback(async () => {
     if (!canAccessDatabase || !effectiveUid || isForcingServerRead) return;
@@ -1901,7 +2345,70 @@ export default function App() {
               )}
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setDgstInboxInitialTab(pendingDgstGroups.length > 0 ? 'pendentes' : 'script');
+              setIsDgstInboxModalOpen(true);
+            }}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-xl border transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-2xs ${
+              pendingDgstGroups.length > 0
+                ? 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-300'
+                : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+            }`}
+            title="Receptor de dados em tempo real do Tampermonkey (DGST CBMERJ)"
+          >
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                dgstSseConnected ? 'bg-emerald-500' : 'bg-slate-400'
+              }`}
+            />
+            <Radio className="w-4 h-4 text-red-700 shrink-0" />
+            <span>Receptor DGST</span>
+            {pendingDgstGroups.length > 0 && (
+              <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded bg-amber-600 text-white tabular-nums">
+                {pendingDgstGroups.length}
+              </span>
+            )}
+          </button>
         </div>
+
+        {/* Alerta de Processos Recebidos do DGST Aguardando Confirmação de Cadastro */}
+        {pendingDgstGroups.length > 0 && (
+          <div className="bg-amber-50 border border-amber-300 rounded-xl p-3.5 sm:px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs print:hidden">
+            <div className="flex items-start gap-3 min-w-0">
+              <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              <div className="text-xs sm:text-sm text-amber-950 min-w-0">
+                <p className="font-bold">
+                  {pendingDgstGroups.length} processo(s) recebido(s) do DGST não localizado(s) na base atual
+                </p>
+                <p className="text-xs text-amber-800 mt-0.5 truncate">
+                  {pendingDgstGroups
+                    .map((g) => {
+                      const p = g.parsed;
+                      const label =
+                        p.e27Processo ||
+                        (p.numero > 0 ? `${p.numero}/${p.ano || currentYear}` : p.daem || 'S/N');
+                      return `${label}${p.nomeEmpresarial ? ` (${p.nomeEmpresarial})` : ''}`;
+                    })
+                    .join(' · ')}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setDgstInboxInitialTab('pendentes');
+                setIsDgstInboxModalOpen(true);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-amber-700 hover:bg-amber-800 rounded-lg shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Revisar e Confirmar Cadastro</span>
+            </button>
+          </div>
+        )}
         {/* Banner opcional de migração caso existam registros locais salvos antes do Firestore */}
         {legacyLocalRecords.length > 0 && (
           <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
@@ -2106,6 +2613,11 @@ export default function App() {
                 setDgstSeedCsv(null);
                 setIsDgstSyncModalOpen(true);
               }}
+              onOpenDgstInboxModal={() => {
+                setDgstInboxInitialTab(pendingDgstGroups.length > 0 ? 'pendentes' : 'script');
+                setIsDgstInboxModalOpen(true);
+              }}
+              pendingDgstCount={pendingDgstGroups.length}
               onOpenPrintModal={handleOpenPrintReport}
               onExportCSV={handleExportCSV}
               totalFilteredCount={filteredNotifications.length}
@@ -2504,6 +3016,25 @@ export default function App() {
             onSyncToFirestore={handleDgstSyncToFirestore}
           />
         </Suspense>
+      )}
+
+      {/* DGST Tampermonkey Receiver & Confirmation Modal */}
+      {isDgstInboxModalOpen && (
+        <DgstInboxModal
+          key={`dgst-inbox-${dgstInboxInitialTab}`}
+          isOpen={isDgstInboxModalOpen}
+          onClose={() => setIsDgstInboxModalOpen(false)}
+          sseConnected={dgstSseConnected}
+          pendingGroups={pendingDgstGroups}
+          activityLogs={dgstActivityLogs}
+          existingNotifications={notifications}
+          onConfirmCreateNew={handleConfirmCreateNewFromDgst}
+          onLinkToExisting={handleLinkPendingToExisting}
+          onDismissPending={handleDismissPendingDgst}
+          onOpenExistingProcess={handleOpenExistingFromDgstLog}
+          onManualIngestJson={handleManualIngestJson}
+          initialTab={dgstInboxInitialTab}
+        />
       )}
 
       {/* Print Document Modal */}

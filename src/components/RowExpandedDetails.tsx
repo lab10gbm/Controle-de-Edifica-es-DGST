@@ -52,7 +52,9 @@ import {
   Trash2,
   AlertTriangle,
   X,
-  Loader2
+  Loader2,
+  Globe,
+  Receipt
 } from 'lucide-react';
 
 interface RowExpandedDetailsProps {
@@ -74,7 +76,7 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
   linkInfo,
   onNavigateToProcess,
 }) => {
-  const [activeTab, setActiveTab] = useState<'requerente' | 'tramite' | 'documentos' | 'historico'>('requerente');
+  const [activeTab, setActiveTab] = useState<'requerente' | 'tramite' | 'documentos' | 'historico' | 'dgst'>('requerente');
   const [newNote, setNewNote] = useState('');
   const [authorName, setAuthorName] = useState('Fiscal SST 10º GBM');
   const [isQuickNoteExpanded, setIsQuickNoteExpanded] = useState(false);
@@ -107,6 +109,8 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
   const [bilheteFormError, setBilheteFormError] = useState<string | null>(null);
 
   const sst = notification.detalhesSST || {};
+  const dgst = notification.dadosDgst;
+  const dgstCount = (dgst?.historicoPareceres?.length || 0) + (dgst?.documentosAnexados?.length || 0);
   const prazoInfo = calcularPrazoProcesso(notification);
   const statusDisplay = resolveProcessStatusDisplay(notification);
 
@@ -542,6 +546,25 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
               }`}>
                 {listaBilhetes.length > 0 ? listaBilhetes.length : notification.historico.length}
               </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('dgst')}
+              className={`px-3 py-1 font-semibold rounded-md transition-colors cursor-pointer flex items-center gap-1.5 ${
+                activeTab === 'dgst'
+                  ? 'bg-blue-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>Portal DGST</span>
+              {(dgstCount > 0 || dgst?.daem) && (
+                <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold tabular-nums ${
+                  activeTab === 'dgst' ? 'bg-blue-800 text-white' : 'bg-emerald-100 text-emerald-800'
+                }`}>
+                  {dgstCount > 0 ? dgstCount : 'DAEM'}
+                </span>
+              )}
             </button>
           </div>
 
@@ -1211,6 +1234,22 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
                 <span className="text-slate-500 block">Código Interno SST:</span>
                 <span className="font-mono text-slate-800 font-semibold">{sst.codigo || '-'}</span>
               </div>
+              {(dgst?.daem || dgst?.tipoDocumentoGerado) && (
+                <div className="pt-1.5 border-t border-slate-100 space-y-1">
+                  {dgst?.daem && (
+                    <div>
+                      <span className="text-slate-500 block">DAEM (Portal DGST):</span>
+                      <span className="font-mono text-slate-900 font-semibold">{dgst.daem}</span>
+                    </div>
+                  )}
+                  {dgst?.tipoDocumentoGerado && (
+                    <div>
+                      <span className="text-slate-500 block">Tipo do Documento:</span>
+                      <span className="text-slate-800 font-medium">{dgst.tipoDocumentoGerado}</span>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs space-y-2 text-xs">
@@ -1877,6 +1916,241 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
                 )}
               </div>
             </div>
+          </div>
+        )}
+
+        {activeTab === 'dgst' && (
+          <div className="space-y-4">
+            {!dgst ? (
+              <div className="bg-white p-6 rounded-xl border border-slate-200 text-center space-y-2">
+                <Globe className="w-7 h-7 text-slate-300 mx-auto" />
+                <p className="text-xs sm:text-sm font-semibold text-slate-700">
+                  Nenhum dossiê recebido diretamente do Portal DGST para este processo ainda.
+                </p>
+                <p className="text-xs text-slate-500 max-w-xl mx-auto">
+                  Abra o processo no sistema DGST (Detalhes do Processo, Detalhe do DAEM ou Detalhe do Processo 2) e clique no botão{' '}
+                  <strong className="text-slate-700">Extrair / Enviar ao SST</strong> do Tampermonkey para preencher automaticamente pareceres, taxas e documentos.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Bloco DAEM & Taxa */}
+                  <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                      <h4 className="font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                        <Receipt className="w-4 h-4 text-emerald-600" />
+                        <span>DAEM, Taxa & Classificação</span>
+                      </h4>
+                      {dgst.ultimaSincronizacao && (
+                        <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                          Sinc. {new Date(dgst.ultimaSincronizacao).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-4 gap-y-2">
+                      <div>
+                        <span className="text-slate-500 block">DAEM:</span>
+                        <strong className="font-mono text-slate-900 tabular-nums">{dgst.daem || '-'}</strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Valor Previsto:</span>
+                        <strong className="font-mono text-emerald-800 tabular-nums">{dgst.valorPrevisto || '-'}</strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">DAEM Retificado:</span>
+                        <span className="font-mono text-slate-800">{dgst.daemRetificado || '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Finalidade:</span>
+                        <span className="text-slate-800 font-medium">{dgst.finalidade || '-'}</span>
+                      </div>
+                    </div>
+                    {dgst.receita && (
+                      <div className="pt-1.5 border-t border-slate-100">
+                        <span className="text-slate-500 block">Receita / Faixa ATC:</span>
+                        <span className="text-slate-800 font-medium">{dgst.receita}</span>
+                      </div>
+                    )}
+                    {(dgst.credenciado || dgst.numeroCredenciado) && (
+                      <div className="pt-1.5 border-t border-slate-100">
+                        <span className="text-slate-500 block">Credenciado DGST:</span>
+                        <span className="text-slate-800 font-medium">
+                          {dgst.credenciado || '-'}
+                          {dgst.numeroCredenciado ? ` · Nº ${dgst.numeroCredenciado}` : ''}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Bloco Responsáveis, Vistoria e Documento no Portal */}
+                  <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                      <h4 className="font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                        <FileCheck2 className="w-4 h-4 text-blue-600" />
+                        <span>Tramitação & Vistoria no Portal</span>
+                      </h4>
+                      {dgst.statusPortal && (
+                        <span className="text-[11px] font-bold text-blue-900">
+                          {dgst.statusPortal}
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-4 gap-y-2">
+                      <div>
+                        <span className="text-slate-500 block">Analista (Portal):</span>
+                        <strong className="text-slate-900">{dgst.analistaCompleto || notification.fiscalResponsavel || '-'}</strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Vistoriador:</span>
+                        <span className="text-slate-800 font-medium">{dgst.vistoriador || '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Data da Vistoria:</span>
+                        <span className="font-mono text-slate-800 tabular-nums">{dgst.dataVistoria || '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Doc. Gerado:</span>
+                        <span className="font-mono text-blue-900 font-semibold">{sst.docGerado || '-'}</span>
+                      </div>
+                    </div>
+                    {dgst.tipoDocumentoGerado && (
+                      <div className="pt-1.5 border-t border-slate-100">
+                        <span className="text-slate-500 block">Tipo do Documento Gerado:</span>
+                        <span className="text-slate-800 font-medium">{dgst.tipoDocumentoGerado}</span>
+                      </div>
+                    )}
+                    {dgst.blocosRecebidos && dgst.blocosRecebidos.length > 0 && (
+                      <div className="pt-1.5 border-t border-slate-100 text-[11px] text-slate-500">
+                        Telas recebidas:{' '}
+                        <span className="font-medium text-slate-700">
+                          {dgst.blocosRecebidos
+                            .map((b) =>
+                              b === 'detalhes_processo'
+                                ? 'Detalhes do Processo'
+                                : b === 'detalhe_daem'
+                                ? 'Detalhe do DAEM'
+                                : b === 'detalhe_processo_2'
+                                ? 'Detalhe do Processo 2'
+                                : 'Combinado'
+                            )
+                            .join(' · ')}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Parecer, Justificativa & Bilhete do Portal */}
+                {(dgst.parecerTexto || dgst.justificativaTexto || dgst.bilheteTexto) && (
+                  <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-2.5 text-xs">
+                    <h4 className="font-bold text-slate-700 uppercase tracking-wider border-b border-slate-100 pb-1.5 flex items-center gap-1.5">
+                      <FileText className="w-4 h-4 text-purple-600" />
+                      <span>Parecer, Justificativa e Bilhete (DAEM)</span>
+                    </h4>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      {dgst.parecerTexto && (
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                          <span className="text-[11px] font-bold text-slate-600 block mb-1">
+                            Parecer do Processo
+                          </span>
+                          <p className="text-slate-800 whitespace-pre-line">{dgst.parecerTexto}</p>
+                        </div>
+                      )}
+                      {dgst.justificativaTexto && (
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                          <span className="text-[11px] font-bold text-slate-600 block mb-1">
+                            Justificativa da Atualização
+                          </span>
+                          <p className="text-slate-800 whitespace-pre-line">{dgst.justificativaTexto}</p>
+                        </div>
+                      )}
+                      {dgst.bilheteTexto && (
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                          <span className="text-[11px] font-bold text-slate-600 block mb-1">
+                            Bilhete (DAEM)
+                          </span>
+                          <p className="text-slate-800 whitespace-pre-line">{dgst.bilheteTexto}</p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Histórico dos Pareceres (DGST) */}
+                {dgst.historicoPareceres && dgst.historicoPareceres.length > 0 && (
+                  <div className="bg-white rounded-xl border border-slate-200 overflow-hidden text-xs">
+                    <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                      <h4 className="font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                        <History className="w-4 h-4 text-blue-700" />
+                        <span>Histórico dos Pareceres (Portal DGST)</span>
+                      </h4>
+                      <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        {dgst.historicoPareceres.length} registro(s)
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 bg-white">
+                            <th className="py-2 px-3 font-semibold">Data / Hora</th>
+                            <th className="py-2 px-3 font-semibold">Usuário</th>
+                            <th className="py-2 px-3 font-semibold">Analista</th>
+                            <th className="py-2 px-3 font-semibold">Vistoriante</th>
+                            <th className="py-2 px-3 font-semibold">Enviado Para</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {dgst.historicoPareceres.map((h, idx) => (
+                            <tr key={`${h.data}-${idx}`} className="hover:bg-slate-50/70">
+                              <td className="py-2 px-3 font-mono text-slate-800 whitespace-nowrap tabular-nums">
+                                {h.data || '-'}
+                              </td>
+                              <td className="py-2 px-3 text-slate-800 font-medium">{h.usuario || '-'}</td>
+                              <td className="py-2 px-3 text-slate-700">{h.analista || '-'}</td>
+                              <td className="py-2 px-3 text-slate-700">{h.vistoriante || '-'}</td>
+                              <td className="py-2 px-3 font-semibold text-slate-900">{h.enviadoPara || '-'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {/* Documentos Anexados no Portal (DAEM) */}
+                {dgst.documentosAnexados && dgst.documentosAnexados.length > 0 && (
+                  <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                      <h4 className="font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                        <FolderOpen className="w-4 h-4 text-amber-600" />
+                        <span>Documentos Anexados no Portal</span>
+                      </h4>
+                      <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        {dgst.documentosAnexados.length} item(ns)
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      {dgst.documentosAnexados.map((docItem, idx) => (
+                        <div
+                          key={`${docItem.nome}-${idx}`}
+                          className="flex items-start justify-between gap-3 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/60"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-medium text-slate-800 leading-snug break-words">
+                              {docItem.nome}
+                            </p>
+                          </div>
+                          <span className="font-mono text-[11px] text-slate-600 shrink-0 text-right tabular-nums">
+                            {docItem.valor || '-'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
           </div>
         )}
       </div>

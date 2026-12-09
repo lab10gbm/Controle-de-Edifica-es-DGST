@@ -4,8 +4,12 @@ import {
   adicionarDiasAData,
   calcularPrazoProcesso,
   formatDateBR,
+  inferTipoProcessoPorCodigo,
+  parseDgstAddress,
   parseProcessoE27,
 } from './helpers';
+
+export { inferTipoProcessoPorCodigo, parseDgstAddress };
 
 export interface DgstReportRow {
   seq: number;
@@ -124,23 +128,6 @@ export function isDgstReportCSV(text: string): boolean {
   return hasHeader || (sample.includes('RELATÓRIO DE PROCESSOS POR OBM') && hasE27) || hasE27;
 }
 
-export function inferTipoProcessoPorCodigo(codigo?: string): string {
-  switch ((codigo || '').trim()) {
-    case '11220':
-      return 'CERTIFICADO DE APROVAÇÃO';
-    case '11210':
-      return 'LAUDO DE EXIGENCIAS';
-    case '11075':
-      return 'AUTORIZAÇÃO DE EVENTO';
-    case '11213':
-      return 'PRORROGAÇÃO DE PRAZO';
-    case '11215':
-      return 'BAIXA DE NOTIFICAÇÃO';
-    default:
-      return 'CERTIFICADO DE APROVAÇÃO';
-  }
-}
-
 function splitMergedAddressFromRequerente(
   rawReq: string,
   rawEnd: string
@@ -164,110 +151,6 @@ function splitMergedAddressFromRequerente(
   }
 
   return { requerente: req, endereco: end, extracted: false };
-}
-
-const KNOWN_MUNICIPIOS = [
-  'ANGRA DOS REIS',
-  'ITAGUAI',
-  'ITAGUAÍ',
-  'MANGARATIBA',
-  'PARATY',
-  'RIO CLARO',
-  'SEROPEDICA',
-  'SEROPÉDICA',
-  'RIO DE JANEIRO',
-];
-
-function canonicalMunicipio(raw: string): string {
-  const norm = raw
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toUpperCase()
-    .trim();
-  if (norm === 'ITAGUAI') return 'Itaguaí';
-  if (norm === 'ANGRA DOS REIS') return 'Angra dos Reis';
-  if (norm === 'MANGARATIBA') return 'Mangaratiba';
-  if (norm === 'PARATY') return 'Paraty';
-  if (norm === 'RIO CLARO') return 'Rio Claro';
-  if (norm === 'SEROPEDICA') return 'Seropédica';
-  return raw;
-}
-
-export function parseDgstAddress(
-  rawAddress: string,
-  fallbackMunicipio = 'Angra dos Reis'
-): {
-  logradouro: string;
-  numero: string;
-  bairro: string;
-  municipio: string;
-  cep?: string;
-} {
-  let text = (rawAddress || '').replace(/\s+/g, ' ').trim();
-  if (!text) {
-    return {
-      logradouro: '',
-      numero: '',
-      bairro: '',
-      municipio: '',
-    };
-  }
-
-  let cep = '';
-  const cepMatch = text.match(/\b(\d{5})-?(\d{3})\b\s*$/);
-  if (cepMatch) {
-    cep = `${cepMatch[1]}-${cepMatch[2]}`;
-    text = text.slice(0, cepMatch.index).trim();
-  }
-
-  // Remove UF final "RJ"
-  text = text.replace(/\s+RJ\s*$/i, '').trim();
-
-  // Tenta extrair Município conhecido no final
-  let municipio = '';
-  const textNorm = text
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toUpperCase();
-
-  for (const mun of KNOWN_MUNICIPIOS) {
-    const munNorm = mun
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toUpperCase();
-    if (textNorm.endsWith(` ${munNorm}`) || textNorm === munNorm) {
-      municipio = canonicalMunicipio(mun);
-      text = text.slice(0, text.length - mun.length).trim();
-      break;
-    }
-  }
-
-  // Tenta separar logradouro + numero + bairro
-  // Padrão frequente DGST: "RUA XYZ 123 CENTRO" ou "AVENIDA ABC S/Nº VEROLME"
-  let logradouro = text;
-  let numero = '';
-  let bairro = '';
-
-  const numMatch = text.match(/^(.*?)\s+(S\/Nº|S\/N|SN|KM\s*\d+(?:[.,]\d+)?|\d+[A-Z]?)\s+(.+)$/i);
-  if (numMatch) {
-    logradouro = numMatch[1].trim();
-    numero = numMatch[2].trim();
-    bairro = numMatch[3].trim();
-  } else {
-    const trailNum = text.match(/^(.*?)\s+(S\/Nº|S\/N|SN|\d+[A-Z]?)$/i);
-    if (trailNum) {
-      logradouro = trailNum[1].trim();
-      numero = trailNum[2].trim();
-    }
-  }
-
-  return {
-    logradouro: (logradouro || text).slice(0, 240),
-    numero: numero.slice(0, 40),
-    bairro: bairro.slice(0, 120),
-    municipio: (municipio || fallbackMunicipio).slice(0, 120),
-    ...(cep ? { cep: cep.slice(0, 20) } : {}),
-  };
 }
 
 /**

@@ -152,6 +152,7 @@
         "dataTramite": { "type": "string", "maxLength": 40 },
         "oculto": { "type": "boolean" },
         "detalhesSST": { "type": "object" },
+        "dadosDgst": { "type": "object", "description": "Dossiê estruturado extraído do portal DGST (DAEM, Receita/ATC, Pareceres e Documentos Anexados)." },
         "endereco": { "type": "object" },
         "proprietario": { "type": "object" },
         "fiscalResponsavel": { "type": "string", "maxLength": 160 },

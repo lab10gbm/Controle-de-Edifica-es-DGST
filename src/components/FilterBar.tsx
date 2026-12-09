@@ -15,7 +15,8 @@ import {
   MapPin,
   ChevronDown,
   ChevronUp,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Radio
 } from 'lucide-react';
 import { FilterState, ExpirationFilter } from '../types';
 import { LOCALIZACAO_LIST, OBM_LIST, STATUS_LIST } from '../data/initialData';
@@ -27,6 +28,8 @@ interface FilterBarProps {
   onOpenNewRecordModal: () => void;
   onOpenImportModal: () => void;
   onOpenDgstSyncModal?: () => void;
+  onOpenDgstInboxModal?: () => void;
+  pendingDgstCount?: number;
   onOpenPrintModal: () => void;
   onExportCSV: () => void;
   totalFilteredCount: number;
@@ -40,6 +43,8 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   onOpenNewRecordModal,
   onOpenImportModal,
   onOpenDgstSyncModal,
+  onOpenDgstInboxModal,
+  pendingDgstCount = 0,
   onOpenPrintModal,
   onExportCSV,
   totalFilteredCount,
@@ -150,6 +155,27 @@ export const FilterBar: React.FC<FilterBarProps> = ({
                   <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                     Importação e Cruzamento
                   </div>
+                  {onOpenDgstInboxModal && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsActionsMenuOpen(false);
+                        onOpenDgstInboxModal();
+                      }}
+                      className="w-full px-3 py-2 text-left flex items-start gap-2.5 hover:bg-red-50/80 transition-colors cursor-pointer"
+                    >
+                      <Radio className="w-4 h-4 text-red-700 mt-0.5 shrink-0" />
+                      <div>
+                        <div className="text-xs font-semibold text-slate-900">
+                          Receptor DGST (Tampermonkey)
+                          {pendingDgstCount > 0 ? ` · ${pendingDgstCount} pendente(s)` : ''}
+                        </div>
+                        <div className="text-[11px] text-slate-500">Recebimento direto e script v16.0</div>
+                      </div>
+                    </button>
+                  )}
+
                   {onOpenDgstSyncModal && (
                     <button
                       type="button"

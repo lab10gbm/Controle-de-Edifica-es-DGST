@@ -445,7 +445,8 @@ export const TextModelsWorkspace: React.FC<TextModelsWorkspaceProps> = ({
       }
     }
 
-    return text;
+    const baseText = text.replace(/[\r\n]+$/, '');
+    return baseText ? `${baseText}\n` : '';
   }, [
     activeTemplate,
     isUnifiedLeTemplate,
@@ -485,7 +486,9 @@ export const TextModelsWorkspace: React.FC<TextModelsWorkspaceProps> = ({
     setFormTitulo(tpl.titulo);
     setFormSubtitulo(tpl.subtitulo);
     setFormInstrucao(tpl.instrucaoImportante);
-    setFormConteudo(isUnifiedLeTemplate ? renderedContent : tpl.conteudo);
+    setFormConteudo(
+      isUnifiedLeTemplate ? renderedContent.replace(/[\r\n]+$/, '') : tpl.conteudo
+    );
   };
 
   const openDuplicateTemplateForm = (tpl: ProcessTextTemplate) => {
@@ -498,7 +501,7 @@ export const TextModelsWorkspace: React.FC<TextModelsWorkspaceProps> = ({
       isUnifiedLeTemplate ? renderedSubtitle.replace(/\n/g, ' ') : tpl.subtitulo
     );
     setFormInstrucao(tpl.instrucaoImportante);
-    setFormConteudo(renderedContent);
+    setFormConteudo(renderedContent.replace(/[\r\n]+$/, ''));
   };
 
   const handleCancelEdit = () => {
@@ -602,7 +605,8 @@ export const TextModelsWorkspace: React.FC<TextModelsWorkspaceProps> = ({
     const selection = window.getSelection();
     if (!selection) return;
     const range = document.createRange();
-    range.selectNodeContents(el);
+    const targetNode = el.firstChild || el;
+    range.selectNodeContents(targetNode);
     selection.removeAllRanges();
     selection.addRange(range);
   };
@@ -1310,9 +1314,24 @@ export const TextModelsWorkspace: React.FC<TextModelsWorkspaceProps> = ({
                 <div className="pt-2">
                   <pre
                     ref={previewTextRef}
+                    onCopy={(e) => {
+                      const selection = window.getSelection();
+                      const selectedText = selection ? selection.toString() : '';
+                      const normalizedSelected = selectedText
+                        .replace(/\u200B/g, '')
+                        .replace(/[\r\n]+$/, '');
+                      const normalizedFull = renderedContent.replace(/[\r\n]+$/, '');
+                      if (normalizedSelected && normalizedSelected === normalizedFull) {
+                        e.preventDefault();
+                        e.clipboardData.setData('text/plain', renderedContent);
+                      }
+                    }}
                     className="whitespace-pre-wrap font-sans text-sm sm:text-[15px] text-slate-900 leading-7 select-text selection:bg-red-100 selection:text-slate-950"
                   >
-                    {renderedContent}
+                    <span>{renderedContent}</span>
+                    <span aria-hidden="true" className="select-none">
+                      {'\u200B'}
+                    </span>
                   </pre>
                 </div>
               </div>

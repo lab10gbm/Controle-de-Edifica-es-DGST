@@ -149,7 +149,269 @@ function resolveTargetUid(verifiedRg) {
 }
 
 app.disable('x-powered-by');
-app.use(express.json({ limit: '16kb' }));
+app.use(express.json({ limit: '256kb' }));
+
+// ---------------------------------------------------------------------------
+// Fila de Recepção DGST (Tampermonkey -> App SST em Tempo Real via SSE)
+// ---------------------------------------------------------------------------
+const DGST_QUEUE_FILE = path.resolve(__dirname, '.dgst-inbox-queue.json');
+const DGST_MAX_QUEUE_ITEMS = 100;
+const dgstSseClients = new Set();
+
+function loadDgstQueue() {
+  try {
+    if (!fs.existsSync(DGST_QUEUE_FILE)) return [];
+    const raw = fs.readFileSync(DGST_QUEUE_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(-DGST_MAX_QUEUE_ITEMS) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveDgstQueue(items) {
+  try {
+    fs.writeFileSync(
+      DGST_QUEUE_FILE,
+      JSON.stringify(items.slice(-DGST_MAX_QUEUE_ITEMS), null, 2),
+      'utf8'
+    );
+  } catch {
+    // falha não-bloqueante em disco
+  }
+}
+
+let dgstPendingQueue = loadDgstQueue();
+
+function extractE27FromText(text) {
+  if (typeof text !== 'string' || !text) return null;
+  const m = text.match(/E-?27\/(\d{1,7})\/(\d{3,6})\/(\d{4})/i);
+  if (!m) return null;
+  const numBruto = m[1];
+  const numero = parseInt(numBruto, 10) || 0;
+  if (numero <= 0) return null;
+  const codigo = m[2];
+  const ano = m[3];
+  const numPadded =
+    numBruto.length >= 4 ? numBruto : String(numero).padStart(4, '0');
+  return {
+    numero,
+    codigo,
+    ano,
+    e27Processo: `E27/${numPadded}/${codigo}/${ano}`,
+  };
+}
+
+function extractDgstMetadataServer(payload) {
+  let e27 = null;
+
+  const directCandidates = [
+    payload['Número do Processo'],
+    payload.numero_processo_detectado,
+    payload.numeroProcesso,
+    payload.processo,
+  ];
+  for (const cand of directCandidates) {
+    if (typeof cand === 'string') {
+      e27 = extractE27FromText(cand);
+      if (e27) break;
+    }
+  }
+
+  if (!e27) {
+    for (const [k, v] of Object.entries(payload)) {
+      e27 = extractE27FromText(k);
+      if (e27) break;
+      if (typeof v === 'string') {
+        e27 = extractE27FromText(v);
+        if (e27) break;
+      }
+    }
+  }
+
+  const daemRaw =
+    (typeof payload.DAEM === 'string' && payload.DAEM.trim()) ||
+    (payload.detalhe_daem &&
+      typeof payload.detalhe_daem === 'object' &&
+      typeof payload.detalhe_daem.DAEM === 'string' &&
+      payload.detalhe_daem.DAEM.trim()) ||
+    '';
+
+  const keys = Object.keys(payload).map((k) => k.toLowerCase());
+  const hasDetalheDaem =
+    Boolean(payload.detalhe_daem) ||
+    keys.some(
+      (k) =>
+        k.includes('valor previsto') ||
+        k === 'receita' ||
+        k.startsWith('tramitação do processo') ||
+        k.startsWith('parecer do processo')
+    );
+  const hasDetalhe2 =
+    'Documento Gerado' in payload ||
+    'Data da Pronto' in payload ||
+    'Data de Entrada' in payload ||
+    'Analista' in payload ||
+    'Tipo do Documento' in payload;
+  const hasDetalhes1 =
+    Array.isArray(payload.historico_pareceres) ||
+    ('Nome Empresarial' in payload && !hasDetalhe2);
+
+  let blocoTipo = 'misto';
+  if (hasDetalheDaem && !hasDetalhes1 && !hasDetalhe2) {
+    blocoTipo = 'detalhe_daem';
+  } else if (hasDetalhe2 && !hasDetalheDaem && !Array.isArray(payload.historico_pareceres)) {
+    blocoTipo = 'detalhe_processo_2';
+  } else if (hasDetalhes1 && !hasDetalheDaem && !hasDetalhe2) {
+    blocoTipo = 'detalhes_processo';
+  }
+
+  return {
+    blocoTipo,
+    e27Processo: e27?.e27Processo || '',
+    numero: e27?.numero || 0,
+    codigo: e27?.codigo || '',
+    ano: e27?.ano || '',
+    daem: daemRaw.slice(0, 60),
+  };
+}
+
+function broadcastDgstEvent(eventName, data) {
+  const frame = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const clientRes of dgstSseClients) {
+    try {
+      clientRes.write(frame);
+    } catch {
+      dgstSseClients.delete(clientRes);
+    }
+  }
+}
+
+app.use('/api/dgst', (req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, X-DGST-Source'
+  );
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
+app.get('/api/dgst/health', (_req, res) => {
+  res.status(200).json({
+    ok: true,
+    pendingCount: dgstPendingQueue.length,
+    sseClients: dgstSseClients.size,
+  });
+});
+
+app.get('/api/dgst/pending', (_req, res) => {
+  res.status(200).json({
+    success: true,
+    items: dgstPendingQueue,
+  });
+});
+
+app.get('/api/dgst/stream', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') {
+    res.flushHeaders();
+  }
+
+  dgstSseClients.add(res);
+  res.write(`event: ready\ndata: ${JSON.stringify({ ok: true, pendingCount: dgstPendingQueue.length })}\n\n`);
+
+  const keepAliveTimer = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(keepAliveTimer);
+      dgstSseClients.delete(res);
+    }
+  }, 25000);
+
+  req.on('close', () => {
+    clearInterval(keepAliveTimer);
+    dgstSseClients.delete(res);
+  });
+});
+
+app.post('/api/dgst/ingest', (req, res) => {
+  const body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    res.status(400).json({
+      success: false,
+      error: 'INVALID_PAYLOAD',
+      message: 'Envie um objeto JSON válido extraído do DGST.',
+    });
+    return;
+  }
+
+  const rawPayload =
+    body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
+      ? body.payload
+      : body;
+
+  if (Object.keys(rawPayload).length === 0) {
+    res.status(400).json({
+      success: false,
+      error: 'EMPTY_PAYLOAD',
+      message: 'Nenhum dado estruturado encontrado no JSON enviado.',
+    });
+    return;
+  }
+
+  const meta = extractDgstMetadataServer(rawPayload);
+  const item = {
+    id: `dgst-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    receivedAt: new Date().toISOString(),
+    source: typeof body.source === 'string' ? body.source.slice(0, 80) : 'tampermonkey',
+    ...meta,
+    payload: rawPayload,
+  };
+
+  dgstPendingQueue.push(item);
+  if (dgstPendingQueue.length > DGST_MAX_QUEUE_ITEMS) {
+    dgstPendingQueue = dgstPendingQueue.slice(-DGST_MAX_QUEUE_ITEMS);
+  }
+  saveDgstQueue(dgstPendingQueue);
+
+  broadcastDgstEvent('dgst-ingest', item);
+
+  res.status(201).json({
+    success: true,
+    id: item.id,
+    blocoTipo: item.blocoTipo,
+    e27Processo: item.e27Processo,
+    numero: item.numero,
+    codigo: item.codigo,
+    ano: item.ano,
+    daem: item.daem,
+    connectedClients: dgstSseClients.size,
+    item,
+  });
+});
+
+app.post('/api/dgst/ack/:id', (req, res) => {
+  const targetId = String(req.params.id || '').trim();
+  const prevLen = dgstPendingQueue.length;
+  dgstPendingQueue = dgstPendingQueue.filter((item) => item.id !== targetId);
+  if (dgstPendingQueue.length !== prevLen) {
+    saveDgstQueue(dgstPendingQueue);
+  }
+  res.status(200).json({
+    success: true,
+    removed: prevLen - dgstPendingQueue.length,
+    remaining: dgstPendingQueue.length,
+  });
+});
 
 app.get('/healthz', (_req, res) => {
   res.status(200).json({ ok: true });
