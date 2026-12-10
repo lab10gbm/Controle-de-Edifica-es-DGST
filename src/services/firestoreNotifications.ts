@@ -58,6 +58,18 @@ function clampStr(val: unknown, maxLen: number): string {
   return s.length > maxLen ? s.slice(0, maxLen) : s;
 }
 
+function clampUtf8Str(val: unknown, maxBytes: number): string {
+  if (val === null || val === undefined) return '';
+  let s = String(val);
+  if (s.length > maxBytes) s = s.slice(0, maxBytes);
+  const enc = new TextEncoder();
+  while (s.length > 0 && enc.encode(s).length > maxBytes) {
+    const excess = enc.encode(s).length - maxBytes;
+    s = s.slice(0, Math.max(0, s.length - Math.max(1, Math.ceil(excess / 2))));
+  }
+  return s;
+}
+
 function clampStrOrNumber(val: unknown, maxLen: number): string | number {
   if (typeof val === 'number' && Number.isFinite(val)) return val;
   return clampStr(val, maxLen);
@@ -224,17 +236,24 @@ function sanitizeDadosDgst(raw?: DgstDossierData): Record<string, unknown> | und
     ['parecerTexto', 2000],
     ['justificativaTexto', 2000],
     ['bilheteTexto', 2000],
+    ['pdfUrl', 600],
+    ['pdfTitulo', 240],
+    ['pdfTextoResumo', 4000],
     ['ultimaSincronizacao', 64],
   ];
 
   for (const [key, limit] of strLimits) {
     const val = raw[key];
     if (typeof val === 'string') {
-      const clamped = clampStr(val.trim(), limit);
+      const clamped = clampUtf8Str(val.trim(), limit);
       if (clamped.length > 0) {
         result[key] = clamped;
       }
     }
+  }
+
+  if (typeof raw.nomePossivelmenteTruncadoPdf === 'boolean') {
+    result.nomePossivelmenteTruncadoPdf = raw.nomePossivelmenteTruncadoPdf;
   }
 
   if (Array.isArray(raw.historicoPareceres) && raw.historicoPareceres.length > 0) {
@@ -940,7 +959,8 @@ const ALLOWED_DADOS_DGST_KEYS = new Set([
   'credenciado', 'numeroCredenciado', 'analistaCompleto', 'vistoriador',
   'dataVistoria', 'tipoDocumentoGerado', 'statusPortal', 'parecerTexto',
   'justificativaTexto', 'bilheteTexto', 'historicoPareceres',
-  'documentosAnexados', 'blocosRecebidos', 'ultimaSincronizacao',
+  'documentosAnexados', 'blocosRecebidos', 'pdfUrl', 'pdfTitulo',
+  'pdfTextoResumo', 'nomePossivelmenteTruncadoPdf', 'ultimaSincronizacao',
 ]);
 
 const ALLOWED_ENDERECO_KEYS = new Set([
@@ -1058,7 +1078,7 @@ function findNotificationRuleViolations(
     } else {
       const dgst = data.dadosDgst;
       const dgstKeys = Object.keys(dgst);
-      if (dgstKeys.length > 19) violations.push('invalid:dadosDgst_size');
+      if (dgstKeys.length > 23) violations.push('invalid:dadosDgst_size');
       for (const k of dgstKeys) {
         if (!ALLOWED_DADOS_DGST_KEYS.has(k)) violations.push(`extra:dadosDgst.${k}`);
       }
@@ -1078,12 +1098,18 @@ function findNotificationRuleViolations(
         parecerTexto: 2000,
         justificativaTexto: 2000,
         bilheteTexto: 2000,
+        pdfUrl: 600,
+        pdfTitulo: 240,
+        pdfTextoResumo: 4000,
         ultimaSincronizacao: 64,
       };
       for (const [k, max] of Object.entries(dgstStrLimits)) {
-        if (k in dgst && (typeof dgst[k] !== 'string' || (dgst[k] as string).length > max)) {
+        if (k in dgst && (typeof dgst[k] !== 'string' || (dgst[k] as string).length > max || utf8Len(dgst[k] as string) > max)) {
           violations.push(`invalid:dadosDgst.${k}`);
         }
+      }
+      if ('nomePossivelmenteTruncadoPdf' in dgst && typeof dgst.nomePossivelmenteTruncadoPdf !== 'boolean') {
+        violations.push('invalid:dadosDgst.nomePossivelmenteTruncadoPdf');
       }
       if ('historicoPareceres' in dgst) {
         if (!Array.isArray(dgst.historicoPareceres) || dgst.historicoPareceres.length > 50) {

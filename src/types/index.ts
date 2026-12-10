@@ -112,6 +112,10 @@ export interface DgstDossierData {
   historicoPareceres?: DgstParecerHistoryItem[];
   documentosAnexados?: DgstDocumentoAnexado[];
   blocosRecebidos?: string[];
+  pdfUrl?: string;
+  pdfTitulo?: string;
+  pdfTextoResumo?: string;
+  nomePossivelmenteTruncadoPdf?: boolean;
   ultimaSincronizacao?: string;
 }
 

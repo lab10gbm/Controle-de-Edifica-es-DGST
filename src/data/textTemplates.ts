@@ -16,6 +16,119 @@ ${clause2}
 6- Caso haja informações incorretas informadas no requerimento, este documento perderá a sua validade.`;
 }
 
+export interface CaaExigenciaItem {
+  ordem: number;
+  texto: string;
+}
+
+export const CAA_EXIGENCIAS_LIST: CaaExigenciaItem[] = [
+  {
+    ordem: 1,
+    texto:
+      'O projeto aprovado com o respectivo memorial descritivo autenticados pelo CBMERJ deverão ser apresentados ao oficial vistoriante por ocasião da vistoria de aprovação.',
+  },
+  {
+    ordem: 2,
+    texto:
+      'Somente serão aceitas instalações, ignifugações, montagens e conservação de equipamentos preventivos, quando executados por firmas credenciadas no CBMERJ.',
+  },
+  {
+    ordem: 3,
+    texto:
+      'Os sistemas fixos de segurança contra incêndio deverão possuir circuitos elétricos independentes.',
+  },
+  {
+    ordem: 4,
+    texto:
+      'A CMI deverá atender ao projeto, memorial descritivo e Seção III do Cap. III da Resolução SEDEC n° 142 de 15 de março de 1994.',
+  },
+  {
+    ordem: 5,
+    texto:
+      'O SHAFT deverá atender ao projeto, memorial descritivo e Seção VI do Cap. III da Resolução SEDEC n° 142 de 15 de Março de 1994.',
+  },
+  {
+    ordem: 6,
+    texto:
+      "O(s) Sistemas de proteção contra descargas atmosféricas (pára-raios), nível de proteção ..., deverá(ão) ser constituído(s) de uma gaiola de Faraday com condutores de cobre nu e módulos de malha com dimensões máximas de (.... x .... metros), disposta sobre o contorno da cobertura (platibanda), casa de máquinas e caixas d'água superiores, interligada a () captores verticais tipo franklin com mastros de 6m (seis metros) de altura e () condutores de descidas de cobre nu, com 16 mm² de seção transversal mínima, sendo cada condutor de descida conectado a uma caixa de inspeção e medição. O sistema de aterramento será dotado com hastes de aterramento tipo Copperweld com número mínimo de duas hastes em cada aterramento, deverá ainda atender ao projeto e memorial descritivo e NÃO ser do tipo Radioativo. Todos os detalhes de instalação deverão atender ao capítulo XVII do COSCIP, NBR-5419 e Lei nº 1587, de 14/dez/89.",
+  },
+  {
+    ordem: 7,
+    texto:
+      'Dotar a edificação de sinalização visual nos equipamentos preventivos, área de proibido fumar, estacionamento e tráfego de veículos, PC de luz e força e as saídas da edificação.',
+  },
+  {
+    ordem: 8,
+    texto:
+      'As instalações elétricas em geral deverão obedecer à NBR 5410 e serem protegidas por chaves de desarme automáticos.',
+  },
+  {
+    ordem: 9,
+    texto:
+      'As instalações elétricas destinadas a suprir sistemas de detecção, iluminação de emergência, elevadores, bombas de recalque das canalizações preventivas e de sprinklers e demais equipamentos necessários à proteção contra incêndio, deverão possuir ligação denominada "medidor de serviço" (com exceção para as edificações de risco pequeno).',
+  },
+  {
+    ordem: 10,
+    texto:
+      'As instalações de ventilação mecânica (ou exaustão mecânica, ou condicionamento central de ar) somente serão aceitas com o projeto específico autenticado pelo CBMERJ prevendo os "DAMPERS CORTA-FOGO" necessários.',
+  },
+  {
+    ordem: 11,
+    texto:
+      'O instalador do sistema de sprinklers deverá apresentar por ocasião da vistoria de aprovação, a Certificação da Marca de Conformidade, emitida pela ABNT(Associação Brasileira de Normas Técnicas). Caso o chuveiro automático do tipo Sprinkler não possua marca de conformidade da ABNT, será aceita a Certificação FM.',
+  },
+  {
+    ordem: 12,
+    texto:
+      'Quando a edificação for suprida por GLP, os botijões ou cilindros somente poderão ficar no Pavimento TÉRREO e fora da projeção da mesma.',
+  },
+  {
+    ordem: 13,
+    texto:
+      'A edificação deverá possuir Manual de Segurança e Plano de Escape e seus responsáveis providenciarão, periodicamente, a sua distribuição e instrução sobre os mesmos.',
+  },
+  {
+    ordem: 14,
+    texto:
+      'A edificação deverá ser provida de sistema elétrico ou eletrônico de emergência, a fim de iluminar todas as saídas, setas e placas indicativas, dotadas de alimentador próprio e capaz de entrar em funcionamento imediato, tão logo ocorra interrupção no suprimento de energia da edificação.',
+  },
+  {
+    ordem: 15,
+    texto:
+      'As escadas enclausuradas deverão possuir pontos de iluminação ao nível de cada pavimento e nos patamares intermediários, alimentados por circuito elétrico autônomo e independente da rede geral da edificação, em conformidade com NBR-5410, indicando de forma bem visível, o número do pavimento correspondente.',
+  },
+  {
+    ordem: 16,
+    texto:
+      'A conservação das instalações preventivas contra incêndio é obrigatória e de responsabilidade dos proprietários, síndicos ou aqueles que, devidamente inscritos no CBMERJ, assumam a responsabilidade correspondente.',
+  },
+  {
+    ordem: 17,
+    texto:
+      'Os tetos, rebaixamentos de tetos, revestimentos, jiraus, vitrinas, divisões, tapetes, cortinas, prateleiras para materiais inflamáveis ou de fácil combustão serão de material incombustível.',
+  },
+  {
+    ordem: 18,
+    texto:
+      'Em cumprimento a Lei nº 1535 de 26/set/1989, a edificação deverá ser dotada de medidas que orientem os frequentadores em caso de sinistros através de chamada oral ou filme de curta metragem com duração mínima de 30 s( trinta segundos).',
+  },
+  {
+    ordem: 19,
+    texto:
+      'Em cumprimento a Lei nº 1535 de 26/set/1989, a edificação deverá ser dotada de medidas que orientem os frequentadores em caso de sinistros através de impressos afixados em lugares visíveis em tamanho e quantidade suficientes, confeccionados na dimensão mínima do formato A-4 e em quantidade de um para cada 250 m² a cada 20 m.',
+  },
+  {
+    ordem: 20,
+    texto:
+      'Em cumprimento a Lei nº 1535 de 26/set/1989, a edificação deverá ser dotada de medidas que orientem os frequentadores em caso de sinistros através de impressos afixados atrás das portas de entrada dos quartos, das portas dos banheiros e próximo aos elevadores na circulação, confeccionados na dimensão mínima do formato A-4.',
+  },
+  {
+    ordem: 21,
+    texto:
+      'Por tratar-se de estabelecimento de Reunião de Público, deverá requerer além do Certificado de Aprovação, o Certificado de Registro junto ao órgão de Controle e Fiscalização de Diversões Públicas do CBMERJ.',
+  },
+];
+
 export const DEFAULT_TEXT_TEMPLATES: ProcessTextTemplate[] = [
   {
     id: 'modelo-le-simplificado',

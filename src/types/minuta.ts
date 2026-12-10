@@ -29,3 +29,37 @@ export const MINUTA_ACAO_LABELS: Record<MinutaAcaoTipo, string> = {
   OK: 'OK (Prosseguimento)',
   VERIFIQUE: 'VERIFIQUE',
 };
+
+export type MinutaVistoriaAcaoTipo =
+  | 'VISTORIAR'
+  | 'NOTIFICAR'
+  | 'VISTORIAR_NOTIFICAR';
+
+export interface MinutaVistoriaItem {
+  id: string;
+  scope: 'sst_10gbm';
+  ownerUid: string;
+  autorNome: string;
+  processoId: string;
+  processoNumero: string;
+  anoExercicio: string;
+  edificacao: string;
+  tipoAcao: MinutaVistoriaAcaoTipo;
+  instrucao: string;
+  statusExecucao: MinutaStatusExecucao;
+  concluidoPor: string;
+  concluidoPorUid: string;
+  concluidoEm: string;
+  observacaoEquipe: string;
+  arquivado: boolean;
+  ordem: number;
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
+export const MINUTA_VISTORIA_ACAO_LABELS: Record<MinutaVistoriaAcaoTipo, string> = {
+  NOTIFICAR: 'NOTIFICAR',
+  VISTORIAR: 'VISTORIAR',
+  VISTORIAR_NOTIFICAR: 'VISTORIAR + NOTIFICAR',
+};
+

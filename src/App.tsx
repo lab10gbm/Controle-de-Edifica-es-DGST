@@ -48,6 +48,7 @@ import {
   ArrowLeftRight,
   FileText,
   ClipboardList,
+  ClipboardCheck,
   RefreshCw,
   Stethoscope,
   Radio,
@@ -66,10 +67,11 @@ import {
   mergeDgstIntoNotification,
   mergeParsedDgstPayloads,
   parseDgstTampermonkeyPayload,
+  parseRawObmReportToPayload,
 } from './utils/dgstTampermonkey';
 import { FiscalizacaoRecord } from './types/fiscalizacao';
 import { ProcessTextTemplate } from './types/textTemplate';
-import { MinutaAndamentoItem } from './types/minuta';
+import { MinutaAndamentoItem, MinutaVistoriaItem } from './types/minuta';
 import {
   batchImportFiscalizacoesToFirestore,
   clearAllFiscalizacoesInFirestore,
@@ -91,6 +93,14 @@ import {
   updateMinutaDiretriz,
   updateMinutaExecucaoEquipe,
 } from './services/firestoreMinutas';
+import {
+  archiveCompletedMinutasVistoria,
+  createMinutaVistoria,
+  deleteMinutaVistoria,
+  subscribeToMinutasVistoria,
+  updateMinutaVistoriaDiretriz,
+  updateMinutaVistoriaExecucaoEquipe,
+} from './services/firestoreMinutasVistoria';
 
 const PrintReportModal = lazy(() =>
   import('./components/PrintReportModal').then((m) => ({ default: m.PrintReportModal }))
@@ -124,6 +134,11 @@ const TextModelsWorkspace = lazy(() =>
 const MinutaAndamentoWorkspace = lazy(() =>
   import('./components/MinutaAndamentoWorkspace').then((m) => ({
     default: m.MinutaAndamentoWorkspace,
+  }))
+);
+const MinutaVistoriaWorkspace = lazy(() =>
+  import('./components/MinutaVistoriaWorkspace').then((m) => ({
+    default: m.MinutaVistoriaWorkspace,
   }))
 );
 
@@ -205,9 +220,11 @@ export default function App() {
   const [isTextTemplatesLoading, setIsTextTemplatesLoading] = useState<boolean>(false);
   const [hasActivatedModelosTab, setHasActivatedModelosTab] = useState<boolean>(false);
 
-  // Minuta de Andamento State (Mural compartilhado Diretor de Análise <-> Equipe)
+  // Minuta de Andamento e Minuta de Vistoria/Notificação State
   const [minutasAndamento, setMinutasAndamento] = useState<MinutaAndamentoItem[]>([]);
   const [isMinutasLoading, setIsMinutasLoading] = useState<boolean>(false);
+  const [minutasVistoria, setMinutasVistoria] = useState<MinutaVistoriaItem[]>([]);
+  const [isMinutasVistoriaLoading, setIsMinutasVistoriaLoading] = useState<boolean>(false);
   const [isDiretorAnalise, setIsDiretorAnalise] = useState<boolean>(false);
 
   // Legacy localStorage detection for one-click cloud migration
@@ -730,9 +747,9 @@ export default function App() {
 
   const [filters, setFilters] = useState<FilterState>(defaultFilters);
 
-  // Active Workspace View ('listagem' | 'relatorios' | 'notificacoes' | 'modelos' | 'minuta')
+  // Active Workspace View ('listagem' | 'relatorios' | 'notificacoes' | 'modelos' | 'minuta' | 'minutaVistoria')
   const [activeView, setActiveView] = useState<
-    'listagem' | 'relatorios' | 'notificacoes' | 'modelos' | 'minuta'
+    'listagem' | 'relatorios' | 'notificacoes' | 'modelos' | 'minuta' | 'minutaVistoria'
   >('listagem');
   const [reportModality, setReportModality] = useState<'processos' | 'fiscalizacao'>('processos');
 
@@ -837,6 +854,41 @@ export default function App() {
   const minutasPendentesCount = useMemo(
     () => minutasAndamento.filter((m) => !m.arquivado && m.statusExecucao === 'PENDENTE').length,
     [minutasAndamento]
+  );
+
+  // Assinatura em tempo real do mural compartilhado "Minuta de Vistoria/Notificação"
+  useEffect(() => {
+    if (!canAccessDatabase) return;
+    setIsMinutasVistoriaLoading(true);
+    let unsub: Unsubscribe | undefined;
+    const safetyTimer = window.setTimeout(() => setIsMinutasVistoriaLoading(false), 3500);
+    try {
+      unsub = subscribeToMinutasVistoria(
+        (items) => {
+          window.clearTimeout(safetyTimer);
+          setMinutasVistoria(items);
+          setIsMinutasVistoriaLoading(false);
+        },
+        (err) => {
+          window.clearTimeout(safetyTimer);
+          setIsMinutasVistoriaLoading(false);
+          console.error('Falha ao assinar Minuta de Vistoria/Notificação:', err);
+        }
+      );
+    } catch (err) {
+      window.clearTimeout(safetyTimer);
+      setIsMinutasVistoriaLoading(false);
+      console.error('Falha ao assinar Minuta de Vistoria/Notificação:', err);
+    }
+    return () => {
+      window.clearTimeout(safetyTimer);
+      unsub?.();
+    };
+  }, [canAccessDatabase]);
+
+  const minutasVistoriaPendentesCount = useMemo(
+    () => minutasVistoria.filter((m) => !m.arquivado && m.statusExecucao === 'PENDENTE').length,
+    [minutasVistoria]
   );
 
   // Modals & Print State
@@ -1811,6 +1863,137 @@ export default function App() {
     [ackDgstQueueIds, addToast, canAccessDatabase, currentYear, effectiveUid, selectedYear]
   );
 
+  const handleConfirmCreateNewBatchFromDgst = useCallback(
+    async (
+      items: Array<{
+        group: PendingNewDgstGroup;
+        overrides: { tipoProcesso: string; localizacao: string };
+      }>
+    ) => {
+      if (!canAccessDatabase || !effectiveUid || items.length === 0) return;
+      if (items.length === 1) {
+        await handleConfirmCreateNewFromDgst(items[0].group, items[0].overrides);
+        return;
+      }
+
+      const fallbackYear = selectedYear === 'TODOS' ? currentYear : selectedYear;
+      const confirmedGroupKeys = new Set<string>();
+      const ackIds: string[] = [];
+      const newLogs: DgstActivityLogItem[] = [];
+      const yearsSet = new Set<string>();
+      let failedCount = 0;
+
+      for (let idx = 0; idx < items.length; idx++) {
+        const { group, overrides } = items[idx];
+        try {
+          const draft = buildNewNotificationFromDgst(group.parsed, effectiveUid, fallbackYear);
+          const nextDet = {
+            ...(draft.detalhesSST || {}),
+            localizacao: overrides.localizacao || draft.detalhesSST?.localizacao || 'PROTOCOLO',
+          };
+          const nextTipo =
+            overrides.tipoProcesso || draft.tipoProcesso || 'CERTIFICADO DE APROVAÇÃO';
+          const prazoCalc = calcularPrazoProcesso({
+            dataEntrada: draft.dataEntrada,
+            tipoProcesso: nextTipo,
+            status: draft.status,
+            detalhesSST: nextDet,
+          });
+
+          const finalRecord: BuildingNotification = {
+            ...draft,
+            tipoProcesso: nextTipo,
+            detalhesSST: nextDet,
+            dataValidade:
+              prazoCalc.dataLimiteBR && prazoCalc.dataLimiteBR !== '-'
+                ? prazoCalc.dataLimiteBR
+                : draft.dataValidade,
+            dataTramite:
+              prazoCalc.dataLimiteBR && prazoCalc.dataLimiteBR !== '-'
+                ? prazoCalc.dataLimiteBR
+                : draft.dataTramite,
+          };
+
+          const targetYear = inferAnoExercicio(finalRecord, fallbackYear);
+          const saved = await saveNotificationToFirestore(
+            effectiveUid,
+            finalRecord,
+            false,
+            targetYear
+          );
+          confirmedGroupKeys.add(group.groupKey);
+          ackIds.push(...group.queueIds);
+          yearsSet.add(targetYear);
+
+          const procLabel = formatProcessoNumeroAno(saved.processo ?? saved.numero, {
+            ano: saved.anoExercicio,
+            dataRef: saved.dataEntrada || saved.dataExpedicao,
+          });
+
+          newLogs.push({
+            id: `dgst-new-${Date.now()}-${idx}`,
+            timestamp: new Date().toLocaleTimeString('pt-BR', {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+            action: 'created' as const,
+            processoLabel: procLabel,
+            targetId: saved.id,
+            targetYear,
+            blocoLabel: group.parsed.blocosDetectados.map(getDgstBlockLabel).join(' + '),
+            requerente: saved.requerente || saved.edificacao || '-',
+            changes: [`Cadastrado em ${targetYear}`, nextTipo, nextDet.localizacao || 'PROTOCOLO'],
+          });
+        } catch (err) {
+          console.error('Erro ao cadastrar processo DGST em lote:', err);
+          failedCount++;
+        }
+      }
+
+      if (ackIds.length > 0) {
+        await ackDgstQueueIds(ackIds);
+      }
+      if (confirmedGroupKeys.size > 0) {
+        setPendingDgstGroups((prev) => prev.filter((g) => !confirmedGroupKeys.has(g.groupKey)));
+      }
+      if (newLogs.length > 0) {
+        setDgstActivityLogs((prev) => [...newLogs.reverse(), ...prev].slice(0, 60));
+      }
+
+      if (yearsSet.size === 1 && selectedYear !== 'TODOS') {
+        const onlyYear = Array.from(yearsSet)[0];
+        if (onlyYear !== selectedYear) {
+          setSelectedYear(onlyYear);
+        }
+      }
+
+      if (confirmedGroupKeys.size > 0) {
+        addToast(
+          failedCount > 0 ? 'warning' : 'success',
+          `${confirmedGroupKeys.size} processo(s) cadastrado(s)!`,
+          failedCount > 0
+            ? `${failedCount} item(ns) falhou(aram) e permanece(m) na lista.`
+            : 'Todos os processos selecionados foram salvos no Firestore.'
+        );
+      } else if (failedCount > 0) {
+        addToast(
+          'warning',
+          'Erro ao cadastrar em lote',
+          'Não foi possível salvar os processos selecionados.'
+        );
+      }
+    },
+    [
+      ackDgstQueueIds,
+      addToast,
+      canAccessDatabase,
+      currentYear,
+      effectiveUid,
+      handleConfirmCreateNewFromDgst,
+      selectedYear,
+    ]
+  );
+
   const handleLinkPendingToExisting = useCallback(
     async (group: PendingNewDgstGroup, target: BuildingNotification) => {
       if (!canAccessDatabase || !effectiveUid) return;
@@ -1891,19 +2074,36 @@ export default function App() {
   );
 
   const handleManualIngestJson = useCallback(
-    async (rawJson: string) => {
-      const parsedJson = JSON.parse(rawJson);
+    async (rawInput: string) => {
+      let parsedPayload: Record<string, unknown> | null = null;
+      try {
+        const candidate = JSON.parse(rawInput);
+        if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+          parsedPayload = candidate as Record<string, unknown>;
+        }
+      } catch {
+        parsedPayload = parseRawObmReportToPayload(rawInput);
+      }
+      if (!parsedPayload) {
+        throw new Error(
+          'Conteúdo não reconhecido. Cole um JSON válido do DGST ou o texto do Relatório de Processos por OBM.'
+        );
+      }
       const res = await fetch('/api/dgst/ingest', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ payload: parsedJson, source: 'manual_test' }),
+        body: JSON.stringify({ payload: parsedPayload, source: 'manual_test' }),
       });
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
         throw new Error(errBody?.error || `Erro HTTP ${res.status}`);
       }
       const data = await res.json();
-      if (data?.item) {
+      if (Array.isArray(data?.items) && data.items.length > 0) {
+        for (const it of data.items as DgstIngestQueueItem[]) {
+          await processIncomingDgstItem(it);
+        }
+      } else if (data?.item) {
         await processIncomingDgstItem(data.item as DgstIngestQueueItem);
       }
     },
@@ -2131,6 +2331,16 @@ export default function App() {
         // usa o que tem em memória
       }
 
+      let allMinutasVistoria = minutasVistoria;
+      try {
+        const snap = await safeGetDocs(
+          query(collection(db, 'minutasVistoria'), where('scope', '==', WORKSPACE_ID))
+        );
+        allMinutasVistoria = snap.docs.map((d) => ({ id: d.id, ...d.data() } as MinutaVistoriaItem));
+      } catch {
+        // usa o que tem em memória
+      }
+
       const backup = {
         exportadoEm: new Date().toISOString(),
         versao: '2.0',
@@ -2148,11 +2358,13 @@ export default function App() {
           fiscalizacoes: allFiscalizacoes.length,
           textTemplates: allTextTemplates.length,
           minutasAndamento: allMinutas.length,
+          minutasVistoria: allMinutasVistoria.length,
         },
         notifications: allNotifications,
         fiscalizacoes: allFiscalizacoes,
         textTemplates: allTextTemplates,
         minutasAndamento: allMinutas,
+        minutasVistoria: allMinutasVistoria,
       };
 
       const json = JSON.stringify(backup, null, 2);
@@ -2187,6 +2399,7 @@ export default function App() {
     fiscalizacoes,
     textTemplates,
     minutasAndamento,
+    minutasVistoria,
     addToast,
   ]);
 
@@ -2241,7 +2454,11 @@ export default function App() {
               : undefined
           }
           isSyncing={
-            isSyncing || isFiscalizacoesLoading || isTextTemplatesLoading || isMinutasLoading
+            isSyncing ||
+            isFiscalizacoesLoading ||
+            isTextTemplatesLoading ||
+            isMinutasLoading ||
+            isMinutasVistoriaLoading
           }
           isModelsViewActive={activeView === 'modelos'}
           onGoToModels={() => {
@@ -2341,6 +2558,29 @@ export default function App() {
                   }`}
                 >
                   {minutasPendentesCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('minutaVistoria')}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeView === 'minutaVistoria'
+                  ? 'bg-red-700 text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              }`}
+            >
+              <ClipboardCheck className="w-4 h-4" />
+              <span>Minuta de Vistoria/Notificação</span>
+              {minutasVistoriaPendentesCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded tabular-nums ${
+                    activeView === 'minutaVistoria'
+                      ? 'bg-red-900/70 text-white'
+                      : 'bg-red-100 text-red-800'
+                  }`}
+                >
+                  {minutasVistoriaPendentesCount}
                 </span>
               )}
             </button>
@@ -2898,6 +3138,70 @@ export default function App() {
               onNotify={addToast}
             />
           </Suspense>
+        ) : activeView === 'minutaVistoria' ? (
+          <Suspense fallback={LazySectionFallback}>
+            <MinutaVistoriaWorkspace
+              items={minutasVistoria}
+              isLoading={isMinutasVistoriaLoading}
+              isDiretorAnalise={AUTH_GATE_ENABLED ? isDiretorAnalise : true}
+              currentUserUid={effectiveUid}
+              currentUserLabel={
+                sessionDisplayLabel || user?.email || user?.displayName || 'Acesso Direto · SST 10º GBM'
+              }
+              notifications={notifications}
+              onCreateMinuta={async (input) => {
+                if (!canAccessDatabase || !effectiveUid) return;
+                await createMinutaVistoria(
+                  effectiveUid,
+                  sessionDisplayLabel || user?.email || user?.displayName || 'Diretor de Análise',
+                  input
+                );
+              }}
+              onUpdateDiretriz={async (item, patch) => {
+                await updateMinutaVistoriaDiretriz(item, patch);
+              }}
+              onUpdateExecucaoEquipe={async (item, params) => {
+                await updateMinutaVistoriaExecucaoEquipe(item, params);
+              }}
+              onArchiveCompleted={async (allItems) => {
+                const count = await archiveCompletedMinutasVistoria(allItems);
+                if (count > 0) {
+                  addToast(
+                    'success',
+                    'Itens prontos arquivados!',
+                    `${count} registro(s) concluído(s) movido(s) para Arquivados.`
+                  );
+                }
+              }}
+              onDeleteMinuta={async (minutaId) => {
+                await deleteMinutaVistoria(minutaId);
+                addToast('info', 'Item removido da Minuta de Vistoria/Notificação.');
+              }}
+              onOpenProcess={(processId, processNumero) => {
+                const byId = processId ? notifications.find((n) => n.id === processId) : undefined;
+                const cleanNum = (processNumero || '').replace(/[^\d]/g, '');
+                const byNum =
+                  byId ||
+                  notifications.find(
+                    (n) =>
+                      (cleanNum && String(n.numero) === cleanNum) ||
+                      (processNumero &&
+                        (n.processo || '').toLowerCase() === processNumero.toLowerCase())
+                  );
+                if (byNum) {
+                  setEditingRecord(byNum);
+                  setIsRecordModalOpen(true);
+                } else {
+                  addToast(
+                    'info',
+                    'Processo não encontrado no exercício atual',
+                    'Altere o Ano de Exercício no cabeçalho para "Todos os Anos" se o processo for de outro exercício.'
+                  );
+                }
+              }}
+              onNotify={addToast}
+            />
+          </Suspense>
         ) : (
           <Suspense fallback={LazySectionFallback}>
             <FiscalizacoesWorkspace
@@ -3029,6 +3333,7 @@ export default function App() {
           activityLogs={dgstActivityLogs}
           existingNotifications={notifications}
           onConfirmCreateNew={handleConfirmCreateNewFromDgst}
+          onConfirmCreateNewBatch={handleConfirmCreateNewBatchFromDgst}
           onLinkToExisting={handleLinkPendingToExisting}
           onDismissPending={handleDismissPendingDgst}
           onOpenExistingProcess={handleOpenExistingFromDgstLog}

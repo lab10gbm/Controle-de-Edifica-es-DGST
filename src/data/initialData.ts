@@ -34,6 +34,7 @@ export const LOCALIZACAO_LIST = [
   'DIRETOR',
   'PRONTO',
   'INTERNET',
+  'ENTREGUE NET',
   'CX AUTORIZAÇÕES',
 ];
 

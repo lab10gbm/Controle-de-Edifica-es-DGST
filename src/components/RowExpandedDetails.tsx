@@ -19,9 +19,12 @@ import {
   LIMITE_MAX_BILHETES_PROCESSO,
   isEmAnaliseStatus,
   inferSubStatusFromBilhetes,
-  resolveProcessStatusDisplay
+  resolveProcessStatusDisplay,
+  diffDaysISO,
+  normalizeToISODate
 } from '../utils/helpers';
 import { cleanProcessLinkValue, ProcessLinkInfo } from '../utils/processLinks';
+import { extractDgstMilestones } from '../utils/dgstTampermonkey';
 import { 
   User, 
   Clock, 
@@ -111,8 +114,69 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
   const sst = notification.detalhesSST || {};
   const dgst = notification.dadosDgst;
   const dgstCount = (dgst?.historicoPareceres?.length || 0) + (dgst?.documentosAnexados?.length || 0);
+  const dgstMilestones = extractDgstMilestones(
+    dgst?.historicoPareceres,
+    sst.dataPronto,
+    sst.dataEntregue
+  );
   const prazoInfo = calcularPrazoProcesso(notification);
   const statusDisplay = resolveProcessStatusDisplay(notification);
+
+  const entradaSSTDisplay =
+    sst.entradaSST ||
+    dgstMilestones.protocolo?.dataBR ||
+    notification.dataEntrada ||
+    notification.dataExpedicao;
+  const entradaOBMDisplay =
+    sst.entradaOBM ||
+    dgstMilestones.arquivo?.dataBR ||
+    dgstMilestones.protocolo?.dataBR ||
+    notification.dataEntrada ||
+    notification.dataExpedicao;
+  const envioDirDivisaoDisplay =
+    sst.envioDirDivisao ||
+    dgstMilestones.diretorDivisao?.dataBR ||
+    sst.entradaSST ||
+    dgstMilestones.protocolo?.dataBR ||
+    notification.dataEntrada;
+  const dataAoDiretorDisplay = sst.dataAoDiretor || dgstMilestones.diretor?.dataBR;
+  const aoDiretorDisplay =
+    sst.aoDiretor ||
+    dgstMilestones.diretor?.analista ||
+    dgstMilestones.diretor?.usuario ||
+    '-';
+  const dataProntoDisplay = sst.dataPronto || dgstMilestones.pronto?.dataBR;
+  const dataEntregueDisplay = sst.dataEntregue || dgstMilestones.entregue?.dataBR;
+
+  const entradaSSTISO = normalizeToISODate(entradaSSTDisplay);
+  const entradaOBMISO = normalizeToISODate(entradaOBMDisplay);
+  const envioDivISO = normalizeToISODate(envioDirDivisaoDisplay);
+  const diretorISO = normalizeToISODate(dataAoDiretorDisplay);
+  const prontoISO = normalizeToISODate(dataProntoDisplay);
+  const entregueISO = normalizeToISODate(dataEntregueDisplay);
+
+  const diasEntradaDisplay =
+    sst.diasEntrada !== undefined && sst.diasEntrada !== ''
+      ? sst.diasEntrada
+      : entradaSSTISO && entradaOBMISO && entradaSSTISO >= entradaOBMISO
+      ? diffDaysISO(entradaOBMISO, entradaSSTISO)
+      : 0;
+
+  const diasDespachoDisplay =
+    sst.diasEnvioDivisao ??
+    sst.diasAoDiretor ??
+    (envioDivISO && entradaSSTISO && envioDivISO >= entradaSSTISO
+      ? diffDaysISO(entradaSSTISO, envioDivISO)
+      : diretorISO && entradaSSTISO && diretorISO >= entradaSSTISO
+      ? diffDaysISO(entradaSSTISO, diretorISO)
+      : 0);
+
+  const diasEntregaDisplay =
+    sst.diasEntrega !== undefined && sst.diasEntrega !== ''
+      ? sst.diasEntrega
+      : entregueISO && prontoISO && entregueISO >= prontoISO
+      ? String(diffDaysISO(prontoISO, entregueISO))
+      : undefined;
 
   const listaBilhetes: BilheteItem[] = deriveListaBilhetes(notification.id, sst).map((b) =>
     b.autoContagemDias
@@ -440,15 +504,29 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
           )}
 
           {/* Badge de Prazos */}
-          <div className="flex items-center gap-1.5 text-xs font-medium">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium">
             {prazoInfo.hasDataPronto ? (
               prazoInfo.concluidoNoPrazo ? (
-                <span className="inline-flex items-center gap-1 text-emerald-800 bg-emerald-100 px-2.5 py-0.5 rounded font-bold border border-emerald-200">
+                <span
+                  className="inline-flex items-center gap-1 text-emerald-800 bg-emerald-100 px-2.5 py-0.5 rounded font-bold border border-emerald-200"
+                  title={
+                    dgstMilestones.pronto
+                      ? `Pronto em ${dgstMilestones.pronto.dataHora}${dgstMilestones.pronto.usuario ? ` · Usuário: ${dgstMilestones.pronto.usuario}` : ''}${dgstMilestones.pronto.analista ? ` · Analista: ${dgstMilestones.pronto.analista}` : ''}`
+                      : undefined
+                  }
+                >
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                   Pronto no Prazo Legal · Data do Pronto: {prazoInfo.dataProntoBR} (Limite: {prazoInfo.dataLimiteBR})
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 text-amber-900 bg-amber-100 px-2.5 py-0.5 rounded font-bold border border-amber-300">
+                <span
+                  className="inline-flex items-center gap-1 text-amber-900 bg-amber-100 px-2.5 py-0.5 rounded font-bold border border-amber-300"
+                  title={
+                    dgstMilestones.pronto
+                      ? `Pronto em ${dgstMilestones.pronto.dataHora}${dgstMilestones.pronto.usuario ? ` · Usuário: ${dgstMilestones.pronto.usuario}` : ''}${dgstMilestones.pronto.analista ? ` · Analista: ${dgstMilestones.pronto.analista}` : ''}`
+                      : undefined
+                  }
+                >
                   <Clock className="w-3.5 h-3.5 text-amber-700" />
                   Pronto com Atraso ({prazoInfo.diasEmAtraso}d após prazo limite) · Data do Pronto: {prazoInfo.dataProntoBR}
                 </span>
@@ -489,6 +567,20 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
               >
                 <Clock className="w-3.5 h-3.5 text-blue-600" />
                 No Prazo ({prazoInfo.diasRestantes} dia(s) restante(s)) · Limite: {prazoInfo.dataLimiteBR} ({prazoInfo.diasConsumidosTotal}/{prazoInfo.diasPrazo}d)
+              </span>
+            )}
+            {(sst.dataEntregue || dgstMilestones.entregue?.dataBR) && (
+              <span
+                className="inline-flex items-center gap-1 text-blue-900 bg-blue-100 px-2.5 py-0.5 rounded font-bold border border-blue-200"
+                title={
+                  dgstMilestones.entregue
+                    ? `Entregue em ${dgstMilestones.entregue.dataHora}${dgstMilestones.entregue.usuario ? ` · Por: ${dgstMilestones.entregue.usuario}` : ''}`
+                    : undefined
+                }
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-blue-700" />
+                Entregue: {formatDateBR(sst.dataEntregue || dgstMilestones.entregue?.dataBR)}
+                {dgstMilestones.entregue?.usuario ? ` (${dgstMilestones.entregue.usuario})` : ''}
               </span>
             )}
           </div>
@@ -902,6 +994,31 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
                 </span>
               </div>
 
+              {(dgst?.credenciado || dgst?.daem) && (
+                <div className="pt-1.5 border-t border-slate-100 space-y-1.5">
+                  {dgst?.credenciado && (
+                    <div>
+                      <span className="text-slate-500 block text-[11px] font-medium">Credenciado Responsável (DGST):</span>
+                      <span className="text-slate-900 font-semibold block mt-0.5">
+                        {dgst.credenciado}
+                        {dgst.numeroCredenciado ? (
+                          <span className="font-mono text-slate-600 font-medium"> · Nº {dgst.numeroCredenciado}</span>
+                        ) : null}
+                      </span>
+                    </div>
+                  )}
+                  {dgst?.daem && (
+                    <div>
+                      <span className="text-slate-500 block text-[11px] font-medium">DAEM (Portal DGST):</span>
+                      <span className="font-mono font-semibold text-slate-900">
+                        {dgst.daem}
+                        {dgst.valorPrevisto ? ` (${dgst.valorPrevisto})` : ''}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div>
                 <span className="text-slate-500 block text-[11px] font-medium">Exigências Registradas:</span>
                 {notification.exigencias && notification.exigencias.length > 0 ? (
@@ -927,6 +1044,115 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
 
         {activeTab === 'tramite' && (
           <div className="space-y-4">
+            {(dgstMilestones.pronto || dgstMilestones.entregue || sst.dataPronto || sst.dataEntregue) && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div
+                  className={`p-3.5 rounded-xl border shadow-2xs flex items-start justify-between gap-3 ${
+                    dgstMilestones.pronto || sst.dataPronto
+                      ? 'bg-emerald-50/85 border-emerald-300'
+                      : 'bg-white border-slate-200'
+                  }`}
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-900">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>Data do Pronto</span>
+                    </div>
+                    <div className="flex flex-wrap items-baseline gap-2">
+                      <span className="text-lg font-extrabold font-mono text-emerald-950 tabular-nums">
+                        {formatDateBR(sst.dataPronto || dgstMilestones.pronto?.dataBR)}
+                      </span>
+                      {dgstMilestones.pronto?.dataHora &&
+                        dgstMilestones.pronto.dataHora !== dgstMilestones.pronto.dataBR && (
+                          <span className="text-xs font-mono font-semibold text-emerald-800 bg-white/80 px-1.5 py-0.5 rounded border border-emerald-200 tabular-nums">
+                            {dgstMilestones.pronto.dataHora.split(' ').slice(1).join(' ')}
+                          </span>
+                        )}
+                    </div>
+                    <div className="text-xs text-emerald-900/90 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                      {dgstMilestones.pronto?.usuario && (
+                        <span>
+                          Usuário: <strong>{dgstMilestones.pronto.usuario}</strong>
+                        </span>
+                      )}
+                      {dgstMilestones.pronto?.analista && (
+                        <span>
+                          Analista: <strong>{dgstMilestones.pronto.analista}</strong>
+                        </span>
+                      )}
+                      {!dgstMilestones.pronto?.usuario && !dgstMilestones.pronto?.analista && (
+                        <span className="text-emerald-800/80">
+                          {prazoInfo.hasDataPronto
+                            ? prazoInfo.concluidoNoPrazo
+                              ? 'Concluído no prazo legal'
+                              : `${prazoInfo.diasEmAtraso}d após prazo limite`
+                            : 'Ainda não finalizado como Pronto'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {prazoInfo.hasDataPronto && (
+                    <span
+                      className={`text-[10.5px] font-bold px-2 py-0.5 rounded border shrink-0 ${
+                        prazoInfo.concluidoNoPrazo
+                          ? 'bg-emerald-700 text-white border-emerald-800'
+                          : 'bg-amber-100 text-amber-900 border-amber-300'
+                      }`}
+                    >
+                      {prazoInfo.concluidoNoPrazo ? 'NO PRAZO' : `+${prazoInfo.diasEmAtraso}d`}
+                    </span>
+                  )}
+                </div>
+
+                <div
+                  className={`p-3.5 rounded-xl border shadow-2xs flex items-start justify-between gap-3 ${
+                    dgstMilestones.entregue || sst.dataEntregue
+                      ? 'bg-blue-50/85 border-blue-300'
+                      : 'bg-white border-slate-200'
+                  }`}
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-blue-900">
+                      <FileCheck2 className="w-4 h-4 text-blue-600 shrink-0" />
+                      <span>Data de Entrega</span>
+                    </div>
+                    <div className="flex flex-wrap items-baseline gap-2">
+                      <span className="text-lg font-extrabold font-mono text-blue-950 tabular-nums">
+                        {formatDateBR(sst.dataEntregue || dgstMilestones.entregue?.dataBR)}
+                      </span>
+                      {dgstMilestones.entregue?.dataHora &&
+                        dgstMilestones.entregue.dataHora !== dgstMilestones.entregue.dataBR && (
+                          <span className="text-xs font-mono font-semibold text-blue-800 bg-white/80 px-1.5 py-0.5 rounded border border-blue-200 tabular-nums">
+                            {dgstMilestones.entregue.dataHora.split(' ').slice(1).join(' ')}
+                          </span>
+                        )}
+                    </div>
+                    <div className="text-xs text-blue-900/90 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                      {dgstMilestones.entregue?.usuario ? (
+                        <span>
+                          Enviado / Retirado por: <strong>{dgstMilestones.entregue.usuario}</strong>
+                        </span>
+                      ) : (
+                        <span className="text-slate-500">
+                          {sst.dataEntregue ? 'Documento entregue ao requerente' : 'Aguardando entrega ao requerente'}
+                        </span>
+                      )}
+                      {dgstMilestones.entregue?.analista && (
+                        <span>
+                          Analista: <strong>{dgstMilestones.entregue.analista}</strong>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {(sst.dataEntregue || dgstMilestones.entregue) && (
+                    <span className="text-[10.5px] font-bold px-2 py-0.5 rounded border bg-blue-700 text-white border-blue-800 shrink-0">
+                      ENTREGUE
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
               <div className="bg-white p-3 rounded-lg border border-blue-200 bg-blue-50/30 shadow-2xs">
                 <span className="text-[11px] font-semibold text-blue-900 block uppercase">Prazo do Tipo</span>
@@ -1084,16 +1310,33 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
                     <span>1. Recepção & Entrada</span>
                   </div>
                   <div>
-                    <span className="text-slate-500 block text-[11px]">Entrada na SST:</span>
-                    <strong className="text-slate-900 font-mono text-xs">{formatDateBR(sst.entradaSST || notification.dataEntrada || notification.dataExpedicao)}</strong>
+                    <span className="text-slate-500 block text-[11px]">Entrada na SST (Protocolo):</span>
+                    <strong className="text-slate-900 font-mono text-xs">{formatDateBR(entradaSSTDisplay)}</strong>
+                    {dgstMilestones.protocolo?.dataHora &&
+                      dgstMilestones.protocolo.dataHora !== dgstMilestones.protocolo.dataBR && (
+                        <span className="text-[10.5px] text-slate-500 font-mono ml-1">
+                          {dgstMilestones.protocolo.dataHora.split(' ').slice(1).join(' ')}
+                        </span>
+                      )}
+                    {dgstMilestones.protocolo?.usuario && (
+                      <div className="text-[10.5px] text-slate-500">
+                        Via {dgstMilestones.protocolo.usuario}
+                      </div>
+                    )}
                   </div>
                   <div>
-                    <span className="text-slate-500 block text-[11px]">Entrada na OBM:</span>
-                    <strong className="text-slate-900 font-mono text-xs">{formatDateBR(sst.entradaOBM || notification.dataEntrada || notification.dataExpedicao)}</strong>
+                    <span className="text-slate-500 block text-[11px]">Entrada na OBM (Arquivo):</span>
+                    <strong className="text-slate-900 font-mono text-xs">{formatDateBR(entradaOBMDisplay)}</strong>
+                    {dgstMilestones.arquivo?.dataHora &&
+                      dgstMilestones.arquivo.dataHora !== dgstMilestones.arquivo.dataBR && (
+                        <span className="text-[10.5px] text-slate-500 font-mono ml-1">
+                          {dgstMilestones.arquivo.dataHora.split(' ').slice(1).join(' ')}
+                        </span>
+                      )}
                   </div>
                   <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-200/60 flex justify-between">
                     <span>Dias de Recepção:</span>
-                    <strong className="text-slate-800 font-mono">{sst.diasEntrada ?? 0} dia(s)</strong>
+                    <strong className="text-slate-800 font-mono">{diasEntradaDisplay} dia(s)</strong>
                   </div>
                 </div>
 
@@ -1104,18 +1347,36 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
                   </div>
                   <div>
                     <span className="text-slate-500 block text-[11px]">Envio ao Dir. Divisão:</span>
-                    <strong className="text-slate-900 font-mono text-xs">{formatDateBR(sst.envioDirDivisao || sst.entradaSST || notification.dataEntrada)}</strong>
+                    <strong className="text-slate-900 font-mono text-xs">{formatDateBR(envioDirDivisaoDisplay)}</strong>
+                    {dgstMilestones.diretorDivisao?.dataHora &&
+                      dgstMilestones.diretorDivisao.dataHora !== dgstMilestones.diretorDivisao.dataBR && (
+                        <span className="text-[10.5px] text-slate-500 font-mono ml-1">
+                          {dgstMilestones.diretorDivisao.dataHora.split(' ').slice(1).join(' ')}
+                        </span>
+                      )}
+                    {dgstMilestones.diretorDivisao?.usuario && (
+                      <div className="text-[10.5px] text-slate-500">
+                        Por {dgstMilestones.diretorDivisao.usuario}
+                      </div>
+                    )}
                   </div>
                   <div>
                     <span className="text-slate-500 block text-[11px]">Ao Diretor:</span>
-                    <strong className="text-slate-900">{sst.aoDiretor || '-'}</strong>
-                    {sst.dataAoDiretor && sst.dataAoDiretor !== sst.aoDiretor && (
-                      <span className="text-[11px] text-slate-500 font-mono ml-1">({formatDateBR(sst.dataAoDiretor)})</span>
+                    <strong className="text-slate-900">{aoDiretorDisplay}</strong>
+                    {dataAoDiretorDisplay && dataAoDiretorDisplay !== aoDiretorDisplay && (
+                      <span className="text-[11px] text-slate-500 font-mono ml-1">
+                        ({formatDateBR(dataAoDiretorDisplay)}
+                        {dgstMilestones.diretor?.dataHora &&
+                        dgstMilestones.diretor.dataHora !== dgstMilestones.diretor.dataBR
+                          ? ` ${dgstMilestones.diretor.dataHora.split(' ').slice(1).join(' ')}`
+                          : ''}
+                        )
+                      </span>
                     )}
                   </div>
                   <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-200/60 flex justify-between">
                     <span>Dias no Despacho:</span>
-                    <strong className="text-slate-800 font-mono">{sst.diasEnvioDivisao ?? sst.diasAoDiretor ?? 0} dia(s)</strong>
+                    <strong className="text-slate-800 font-mono">{diasDespachoDisplay} dia(s)</strong>
                   </div>
                 </div>
 
@@ -1126,20 +1387,32 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
                   </div>
                   <div>
                     <span className="text-slate-500 block text-[11px]">Previsão para o Pronto:</span>
-                    <strong className="text-slate-900 font-mono text-xs">{formatDateBR(sst.previsaoPronto)}</strong>
+                    <strong className="text-slate-900 font-mono text-xs">
+                      {formatDateBR(sst.previsaoPronto || prazoInfo.dataLimiteBR)}
+                    </strong>
                     {sst.diasPrevisao !== undefined && (
                       <span className="text-[11px] text-slate-500 ml-1">({sst.diasPrevisao} dias)</span>
                     )}
                   </div>
                   <div>
                     <span className="text-slate-500 block text-[11px]">Data do Pronto (Fim da contagem):</span>
-                    <strong className="text-slate-900 font-mono text-xs">
-                      {formatDateBR(sst.dataPronto)}
+                    <strong className="text-emerald-900 font-mono text-xs">
+                      {formatDateBR(dataProntoDisplay)}
                     </strong>
                     {prazoInfo.hasDataPronto && (
                       <span className={`text-[10.5px] ml-1 font-semibold ${prazoInfo.concluidoNoPrazo ? 'text-emerald-700' : 'text-amber-800'}`}>
                         {prazoInfo.concluidoNoPrazo ? '(no prazo)' : `(${prazoInfo.diasEmAtraso}d atraso)`}
                       </span>
+                    )}
+                    {dgstMilestones.pronto && (dgstMilestones.pronto.usuario || dgstMilestones.pronto.analista) && (
+                      <div className="text-[10.5px] text-emerald-800 mt-0.5">
+                        {[
+                          dgstMilestones.pronto.usuario ? `Por ${dgstMilestones.pronto.usuario}` : '',
+                          dgstMilestones.pronto.analista ? `Analista ${dgstMilestones.pronto.analista}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
                     )}
                   </div>
                   <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-200/60 flex justify-between">
@@ -1168,9 +1441,19 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
                   </div>
                   <div>
                     <span className="text-slate-500 block text-[11px]">Data de Entrega:</span>
-                    <strong className="text-slate-900 font-mono text-xs">{formatDateBR(sst.dataEntregue)}</strong>
-                    {sst.diasEntrega !== undefined && (
-                      <span className="text-[11px] text-slate-500 ml-1">({sst.diasEntrega} dias)</span>
+                    <strong className="text-blue-950 font-mono text-xs">
+                      {formatDateBR(dataEntregueDisplay)}
+                    </strong>
+                    {diasEntregaDisplay !== undefined && (
+                      <span className="text-[11px] text-slate-500 ml-1">({diasEntregaDisplay} dias)</span>
+                    )}
+                    {dgstMilestones.entregue?.usuario && (
+                      <div className="text-[10.5px] text-blue-800 mt-0.5">
+                        Via {dgstMilestones.entregue.usuario}
+                        {dgstMilestones.entregue.dataHora.includes(' ')
+                          ? ` · ${dgstMilestones.entregue.dataHora.split(' ').slice(1).join(' ')}`
+                          : ''}
+                      </div>
                     )}
                   </div>
                   <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-200/60 flex items-center justify-between gap-2">
@@ -1934,6 +2217,107 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
               </div>
             ) : (
               <>
+                {/* Marcos Principais em Destaque: Data do Pronto & Data de Entrega */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div
+                    className={`p-4 rounded-xl border shadow-2xs space-y-2 ${
+                      dgstMilestones.pronto || sst.dataPronto
+                        ? 'bg-emerald-50/90 border-emerald-300'
+                        : 'bg-white border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-emerald-200/70 pb-1.5">
+                      <span className="text-xs font-bold uppercase tracking-wider text-emerald-950 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                        <span>Marco 1 · Data do Pronto</span>
+                      </span>
+                      <span
+                        className={`text-[10.5px] font-bold px-2 py-0.5 rounded border ${
+                          dgstMilestones.pronto || sst.dataPronto
+                            ? 'bg-emerald-700 text-white border-emerald-800'
+                            : 'bg-slate-100 text-slate-500 border-slate-200'
+                        }`}
+                      >
+                        {dgstMilestones.pronto || sst.dataPronto ? 'PRONTO' : 'PENDENTE'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-baseline gap-2.5">
+                      <strong className="text-xl font-extrabold font-mono text-emerald-950 tabular-nums">
+                        {formatDateBR(sst.dataPronto || dgstMilestones.pronto?.dataBR)}
+                      </strong>
+                      {dgstMilestones.pronto?.dataHora &&
+                        dgstMilestones.pronto.dataHora !== dgstMilestones.pronto.dataBR && (
+                          <span className="text-xs font-mono font-semibold text-emerald-900 bg-white px-2 py-0.5 rounded border border-emerald-200 tabular-nums">
+                            {dgstMilestones.pronto.dataHora.split(' ').slice(1).join(' ')}
+                          </span>
+                        )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-xs pt-1">
+                      <div>
+                        <span className="text-emerald-800/80 block text-[11px]">Usuário (Envio Pronto):</span>
+                        <strong className="text-emerald-950">
+                          {dgstMilestones.pronto?.usuario || '-'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-emerald-800/80 block text-[11px]">Analista:</span>
+                        <strong className="text-emerald-950">
+                          {dgstMilestones.pronto?.analista || dgst.analistaCompleto || notification.fiscalResponsavel || '-'}
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    className={`p-4 rounded-xl border shadow-2xs space-y-2 ${
+                      dgstMilestones.entregue || sst.dataEntregue
+                        ? 'bg-blue-50/90 border-blue-300'
+                        : 'bg-white border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-blue-200/70 pb-1.5">
+                      <span className="text-xs font-bold uppercase tracking-wider text-blue-950 flex items-center gap-1.5">
+                        <FileCheck2 className="w-4 h-4 text-blue-700" />
+                        <span>Marco 2 · Data de Entrega</span>
+                      </span>
+                      <span
+                        className={`text-[10.5px] font-bold px-2 py-0.5 rounded border ${
+                          dgstMilestones.entregue || sst.dataEntregue
+                            ? 'bg-blue-700 text-white border-blue-800'
+                            : 'bg-slate-100 text-slate-500 border-slate-200'
+                        }`}
+                      >
+                        {dgstMilestones.entregue || sst.dataEntregue ? 'ENTREGUE' : 'AGUARDANDO ENTREGA'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-baseline gap-2.5">
+                      <strong className="text-xl font-extrabold font-mono text-blue-950 tabular-nums">
+                        {formatDateBR(sst.dataEntregue || dgstMilestones.entregue?.dataBR)}
+                      </strong>
+                      {dgstMilestones.entregue?.dataHora &&
+                        dgstMilestones.entregue.dataHora !== dgstMilestones.entregue.dataBR && (
+                          <span className="text-xs font-mono font-semibold text-blue-900 bg-white px-2 py-0.5 rounded border border-blue-200 tabular-nums">
+                            {dgstMilestones.entregue.dataHora.split(' ').slice(1).join(' ')}
+                          </span>
+                        )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-xs pt-1">
+                      <div>
+                        <span className="text-blue-800/80 block text-[11px]">Enviado / Canal de Entrega:</span>
+                        <strong className="text-blue-950">
+                          {dgstMilestones.entregue?.usuario || '-'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-blue-800/80 block text-[11px]">Analista / Localização:</span>
+                        <strong className="text-blue-950">
+                          {dgstMilestones.entregue?.analista || sst.localizacao || '-'}
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {/* Bloco DAEM & Taxa */}
                   <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-2.5 text-xs">
@@ -2032,6 +2416,8 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
                                 ? 'Detalhe do DAEM'
                                 : b === 'detalhe_processo_2'
                                 ? 'Detalhe do Processo 2'
+                                : b === 'processos_lista'
+                                ? 'Lista de Processos (Doc. Gerado)'
                                 : 'Combinado'
                             )
                             .join(' · ')}
@@ -2080,14 +2466,22 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
                 {/* Histórico dos Pareceres (DGST) */}
                 {dgst.historicoPareceres && dgst.historicoPareceres.length > 0 && (
                   <div className="bg-white rounded-xl border border-slate-200 overflow-hidden text-xs">
-                    <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                    <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                       <h4 className="font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
                         <History className="w-4 h-4 text-blue-700" />
                         <span>Histórico dos Pareceres (Portal DGST)</span>
                       </h4>
-                      <span className="font-mono text-[11px] text-slate-500 tabular-nums">
-                        {dgst.historicoPareceres.length} registro(s)
-                      </span>
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 font-semibold border border-emerald-200">
+                          Pronto
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-100 text-blue-900 font-semibold border border-blue-200">
+                          Entregue
+                        </span>
+                        <span className="font-mono text-slate-500 tabular-nums">
+                          {dgstMilestones.orderedHistory.length} registro(s)
+                        </span>
+                      </div>
                     </div>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left border-collapse">
@@ -2101,17 +2495,52 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {dgst.historicoPareceres.map((h, idx) => (
-                            <tr key={`${h.data}-${idx}`} className="hover:bg-slate-50/70">
-                              <td className="py-2 px-3 font-mono text-slate-800 whitespace-nowrap tabular-nums">
-                                {h.data || '-'}
-                              </td>
-                              <td className="py-2 px-3 text-slate-800 font-medium">{h.usuario || '-'}</td>
-                              <td className="py-2 px-3 text-slate-700">{h.analista || '-'}</td>
-                              <td className="py-2 px-3 text-slate-700">{h.vistoriante || '-'}</td>
-                              <td className="py-2 px-3 font-semibold text-slate-900">{h.enviadoPara || '-'}</td>
-                            </tr>
-                          ))}
+                          {dgstMilestones.orderedHistory.map((h, idx) => {
+                            const destNorm = (h.enviadoPara || '')
+                              .normalize('NFD')
+                              .replace(/[\u0300-\u036f]/g, '')
+                              .toLowerCase();
+                            const isProntoRow = destNorm.includes('pronto');
+                            const isEntregueRow = destNorm.includes('entregue');
+                            const isDiretorRow = destNorm === 'diretor';
+
+                            return (
+                              <tr
+                                key={`${h.data}-${idx}`}
+                                className={
+                                  isEntregueRow
+                                    ? 'bg-blue-50/85 hover:bg-blue-100/70'
+                                    : isProntoRow
+                                    ? 'bg-emerald-50/85 hover:bg-emerald-100/70'
+                                    : isDiretorRow
+                                    ? 'bg-amber-50/40 hover:bg-amber-50/70'
+                                    : 'hover:bg-slate-50/70'
+                                }
+                              >
+                                <td className="py-2 px-3 font-mono text-slate-900 whitespace-nowrap tabular-nums font-medium">
+                                  {h.data || '-'}
+                                </td>
+                                <td className="py-2 px-3 text-slate-800 font-medium">{h.usuario || '-'}</td>
+                                <td className="py-2 px-3 text-slate-800 font-medium">{h.analista || '-'}</td>
+                                <td className="py-2 px-3 text-slate-700">{h.vistoriante || '-'}</td>
+                                <td className="py-2 px-3">
+                                  {isEntregueRow ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-700 text-white font-bold text-[11px]">
+                                      {h.enviadoPara || 'Entregue'}
+                                    </span>
+                                  ) : isProntoRow ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-700 text-white font-bold text-[11px]">
+                                      {h.enviadoPara || 'Pronto'}
+                                    </span>
+                                  ) : (
+                                    <span className="font-semibold text-slate-900">
+                                      {h.enviadoPara || '-'}
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>

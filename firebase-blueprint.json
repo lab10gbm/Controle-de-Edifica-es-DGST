@@ -152,7 +152,7 @@
         "dataTramite": { "type": "string", "maxLength": 40 },
         "oculto": { "type": "boolean" },
         "detalhesSST": { "type": "object" },
-        "dadosDgst": { "type": "object", "description": "Dossiê estruturado extraído do portal DGST (DAEM, Receita/ATC, Pareceres e Documentos Anexados)." },
+        "dadosDgst": { "type": "object", "description": "Dossiê estruturado extraído do portal DGST (DAEM, Receita/ATC, Pareceres, Documentos Anexados e metadados de PDFs: pdfUrl, pdfTitulo, pdfTextoResumo, nomePossivelmenteTruncadoPdf)." },
         "endereco": { "type": "object" },
         "proprietario": { "type": "object" },
         "fiscalResponsavel": { "type": "string", "maxLength": 160 },
@@ -362,6 +362,57 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MinutaVistoriaItem": {
+      "title": "MinutaVistoriaItem",
+      "description": "Item da Minuta de Vistoria/Notificação com processos cadastrados para vistoriar em campo ou lavrar notificação e confirmação de pronto pela equipe.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "scope": { "type": "string", "enum": ["sst_10gbm"], "maxLength": 32 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "autorNome": { "type": "string", "maxLength": 160 },
+        "processoId": { "type": "string", "maxLength": 128 },
+        "processoNumero": { "type": "string", "maxLength": 64 },
+        "anoExercicio": { "type": "string", "maxLength": 4 },
+        "edificacao": { "type": "string", "maxLength": 300 },
+        "tipoAcao": { "type": "string", "enum": ["VISTORIAR", "NOTIFICAR", "VISTORIAR_NOTIFICAR"] },
+        "instrucao": { "type": "string", "maxLength": 4000 },
+        "statusExecucao": { "type": "string", "enum": ["PENDENTE", "PRONTO"] },
+        "concluidoPor": { "type": "string", "maxLength": 160 },
+        "concluidoPorUid": { "type": "string", "maxLength": 128 },
+        "concluidoEm": { "type": "string", "maxLength": 64 },
+        "observacaoEquipe": { "type": "string", "maxLength": 1000 },
+        "arquivado": { "type": "boolean" },
+        "ordem": { "type": "number" },
+        "criadoEm": { "type": "string", "maxLength": 64 },
+        "atualizadoEm": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "scope",
+        "ownerUid",
+        "autorNome",
+        "processoId",
+        "processoNumero",
+        "anoExercicio",
+        "edificacao",
+        "tipoAcao",
+        "instrucao",
+        "statusExecucao",
+        "concluidoPor",
+        "concluidoPorUid",
+        "concluidoEm",
+        "observacaoEquipe",
+        "arquivado",
+        "ordem",
+        "criadoEm",
+        "atualizadoEm",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -400,6 +451,12 @@
         "$ref": "#/entities/MinutaAndamentoItem"
       },
       "description": "Mural compartilhado de Minuta de Andamento controlado pelo Diretor de Análise com confirmação de Pronto pela equipe SST."
+    },
+    "/minutasVistoria/{minutaId}": {
+      "schema": {
+        "$ref": "#/entities/MinutaVistoriaItem"
+      },
+      "description": "Mural compartilhado de Minuta de Vistoria/Notificação para processos encaminhados à vistoria e lavratura de notificação."
     },
     "/users/{userId}": {
       "schema": {

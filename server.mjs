@@ -149,13 +149,13 @@ function resolveTargetUid(verifiedRg) {
 }
 
 app.disable('x-powered-by');
-app.use(express.json({ limit: '256kb' }));
+app.use(express.json({ limit: '5mb' }));
 
 // ---------------------------------------------------------------------------
 // Fila de Recepção DGST (Tampermonkey -> App SST em Tempo Real via SSE)
 // ---------------------------------------------------------------------------
 const DGST_QUEUE_FILE = path.resolve(__dirname, '.dgst-inbox-queue.json');
-const DGST_MAX_QUEUE_ITEMS = 100;
+const DGST_MAX_QUEUE_ITEMS = 300;
 const dgstSseClients = new Set();
 
 function loadDgstQueue() {
@@ -210,11 +210,64 @@ function extractDgstMetadataServer(payload) {
     payload.numero_processo_detectado,
     payload.numeroProcesso,
     payload.processo,
+    payload.numero_processo,
   ];
   for (const cand of directCandidates) {
     if (typeof cand === 'string') {
       e27 = extractE27FromText(cand);
       if (e27) break;
+    }
+  }
+
+  if (!e27 && Array.isArray(payload.processos_selecionados)) {
+    for (const item of payload.processos_selecionados) {
+      if (item && typeof item === 'object' && typeof item.numero_processo === 'string') {
+        e27 = extractE27FromText(item.numero_processo);
+        if (e27) break;
+      }
+    }
+  }
+
+  if (!e27 && Array.isArray(payload.processos)) {
+    for (const item of payload.processos) {
+      if (item && typeof item === 'object' && typeof item.numero_processo === 'string') {
+        e27 = extractE27FromText(item.numero_processo);
+        if (e27) break;
+      }
+    }
+  }
+
+  if (!e27 && payload.selecao_usuario && Array.isArray(payload.selecao_usuario.processos)) {
+    for (const proc of payload.selecao_usuario.processos) {
+      if (typeof proc === 'string') {
+        e27 = extractE27FromText(proc);
+        if (e27) break;
+      }
+    }
+  }
+
+  if (!e27 && Array.isArray(payload.processos_detectados)) {
+    for (const proc of payload.processos_detectados) {
+      if (typeof proc === 'string') {
+        e27 = extractE27FromText(proc);
+        if (e27) break;
+      }
+    }
+  }
+
+  if (!e27) {
+    const textCandidates = [
+      payload.texto_selecionado,
+      payload.pdf_texto,
+      payload.texto_pdf,
+      payload.titulo_pdf,
+      payload.url_pdf,
+    ];
+    for (const cand of textCandidates) {
+      if (typeof cand === 'string' && cand) {
+        e27 = extractE27FromText(cand);
+        if (e27) break;
+      }
     }
   }
 
@@ -256,9 +309,24 @@ function extractDgstMetadataServer(payload) {
   const hasDetalhes1 =
     Array.isArray(payload.historico_pareceres) ||
     ('Nome Empresarial' in payload && !hasDetalhe2);
+  const hasListaProcessos =
+    payload.bloco_tipo === 'processos_lista' ||
+    payload.bloco_tipo === 'pdf_relatorio' ||
+    (Array.isArray(payload.processos_selecionados) && payload.processos_selecionados.length > 0) ||
+    (Array.isArray(payload.processos) && payload.processos.length > 0);
+  const hasPdfContent =
+    payload.bloco_tipo === 'pdf_documento' ||
+    payload.bloco_tipo === 'pdf_relatorio' ||
+    Boolean(payload.pdf_texto || payload.texto_pdf || payload.url_pdf || payload.texto_selecionado);
 
   let blocoTipo = 'misto';
-  if (hasDetalheDaem && !hasDetalhes1 && !hasDetalhe2) {
+  if (payload.bloco_tipo === 'pdf_relatorio') {
+    blocoTipo = 'pdf_relatorio';
+  } else if (hasListaProcessos && !hasDetalheDaem && !hasDetalhes1 && !('Nome Empresarial' in payload) && !('Data da Pronto' in payload)) {
+    blocoTipo = 'processos_lista';
+  } else if (hasPdfContent && !hasDetalheDaem && !hasDetalhes1 && !hasDetalhe2) {
+    blocoTipo = 'pdf_documento';
+  } else if (hasDetalheDaem && !hasDetalhes1 && !hasDetalhe2) {
     blocoTipo = 'detalhe_daem';
   } else if (hasDetalhe2 && !hasDetalheDaem && !Array.isArray(payload.historico_pareceres)) {
     blocoTipo = 'detalhe_processo_2';
@@ -368,34 +436,116 @@ app.post('/api/dgst/ingest', (req, res) => {
     return;
   }
 
-  const meta = extractDgstMetadataServer(rawPayload);
-  const item = {
-    id: `dgst-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    receivedAt: new Date().toISOString(),
-    source: typeof body.source === 'string' ? body.source.slice(0, 80) : 'tampermonkey',
-    ...meta,
-    payload: rawPayload,
-  };
+  const selectedRows = Array.isArray(rawPayload.processos_selecionados)
+    ? rawPayload.processos_selecionados.filter(
+        (r) => r && typeof r === 'object' && typeof r.numero_processo === 'string' && r.numero_processo.trim()
+      )
+    : [];
+  const listRows = Array.isArray(rawPayload.processos)
+    ? rawPayload.processos.filter(
+        (r) => r && typeof r === 'object' && typeof r.numero_processo === 'string' && r.numero_processo.trim()
+      )
+    : [];
+  const isDetailPayload =
+    Boolean(rawPayload['Nome Empresarial']) ||
+    Boolean(rawPayload.detalhe_daem) ||
+    (Array.isArray(rawPayload.historico_pareceres) && rawPayload.historico_pareceres.length > 0);
 
-  dgstPendingQueue.push(item);
+  const sourceLabel = typeof body.source === 'string' ? body.source.slice(0, 80) : 'tampermonkey';
+  const payloadsToQueue = [];
+
+  if (!isDetailPayload && (selectedRows.length > 0 || listRows.length > 0)) {
+    const targetRows = (selectedRows.length > 0 ? selectedRows : listRows).slice(0, 100);
+    const {
+      processos: _ignoredFullList,
+      pdf_texto: _ignoredBigPdfText,
+      texto_pdf: _ignoredBigPdfTextAlias,
+      ...baseWithoutFullList
+    } = rawPayload;
+    const isPdfReport = rawPayload.bloco_tipo === 'pdf_relatorio';
+    for (const row of targetRows) {
+      const statusLista = String(row.status_lista || rawPayload.status_lista || '')
+        .replace(/\s*filtro:.*$/i, '')
+        .trim();
+      const docLista = String(row.documento || '').trim();
+      const analistaLista = String(row.analista || '').trim();
+      const obmLista = String(row.obm || rawPayload.OBM || '').trim();
+      const bilheteLista = String(row.bilhete || '').trim();
+      const tipoSolicLista = String(row.tipo_solicitacao || '').trim();
+      const linhaPdf = String(row.linha_pdf || '').trim();
+      const dataEntradaLista = String(row.data_entrada || '').trim();
+      const dataProntoLista = String(row.data_pronto || '').trim();
+      const requerenteLista = String(row.requerente || '').trim();
+      const enderecoLista = String(row.endereco || '').trim();
+      const municipioLista = String(row.municipio || '').trim();
+      const estadoLista = String(row.estado || '').trim();
+      const cepLista = String(row.cep || '').trim();
+      payloadsToQueue.push({
+        ...baseWithoutFullList,
+        bloco_tipo: isPdfReport ? 'pdf_relatorio' : 'processos_lista',
+        'Número do Processo': String(row.numero_processo).trim(),
+        ...(analistaLista ? { Analista: analistaLista } : {}),
+        ...(obmLista ? { OBM: obmLista } : {}),
+        ...(docLista ? { 'Documento Gerado': docLista } : {}),
+        ...(statusLista ? { Status: statusLista } : {}),
+        ...(bilheteLista ? { bilhete_lista: bilheteLista } : {}),
+        ...(tipoSolicLista ? { 'Tipo da Solicitação': tipoSolicLista } : {}),
+        ...(dataEntradaLista ? { 'Data de Entrada': dataEntradaLista } : {}),
+        ...(dataProntoLista ? { 'Data da Pronto': dataProntoLista } : {}),
+        ...(requerenteLista ? { 'Nome Empresarial': requerenteLista } : {}),
+        ...(enderecoLista ? { 'Endereço': enderecoLista } : {}),
+        ...(municipioLista ? { 'Município': municipioLista } : {}),
+        ...(estadoLista ? { Estado: estadoLista } : {}),
+        ...(cepLista ? { CEP: cepLista } : {}),
+        ...(linhaPdf ? { pdf_texto: linhaPdf } : {}),
+        processos_selecionados: [row],
+      });
+    }
+  } else {
+    payloadsToQueue.push(rawPayload);
+  }
+
+  const createdItems = payloadsToQueue.map((itemPayload, idx) => {
+    const meta = extractDgstMetadataServer(itemPayload);
+    return {
+      id: `dgst-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 8)}`,
+      receivedAt: new Date().toISOString(),
+      source: sourceLabel,
+      ...meta,
+      payload: itemPayload,
+    };
+  });
+
+  dgstPendingQueue.push(...createdItems);
   if (dgstPendingQueue.length > DGST_MAX_QUEUE_ITEMS) {
     dgstPendingQueue = dgstPendingQueue.slice(-DGST_MAX_QUEUE_ITEMS);
   }
   saveDgstQueue(dgstPendingQueue);
 
-  broadcastDgstEvent('dgst-ingest', item);
+  for (const createdItem of createdItems) {
+    broadcastDgstEvent('dgst-ingest', createdItem);
+  }
+
+  const firstItem = createdItems[0];
+  const firstDoc =
+    (typeof firstItem?.payload?.['Documento Gerado'] === 'string' &&
+      firstItem.payload['Documento Gerado'].trim()) ||
+    '';
 
   res.status(201).json({
     success: true,
-    id: item.id,
-    blocoTipo: item.blocoTipo,
-    e27Processo: item.e27Processo,
-    numero: item.numero,
-    codigo: item.codigo,
-    ano: item.ano,
-    daem: item.daem,
+    count: createdItems.length,
+    id: firstItem.id,
+    blocoTipo: firstItem.blocoTipo,
+    e27Processo: firstItem.e27Processo,
+    numero: firstItem.numero,
+    codigo: firstItem.codigo,
+    ano: firstItem.ano,
+    daem: firstItem.daem,
+    documento: firstDoc,
     connectedClients: dgstSseClients.size,
-    item,
+    item: firstItem,
+    items: createdItems,
   });
 });
 

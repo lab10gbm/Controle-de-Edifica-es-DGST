@@ -44,7 +44,12 @@ const normalizeLocalizacao = (loc?: string) =>
 
 const isInternetLocation = (loc?: string) => {
   const val = normalizeLocalizacao(loc);
-  return val === 'INTERNET' || val === 'PASTA INTERNET' || val === 'PRANCHETA';
+  return (
+    val === 'INTERNET' ||
+    val === 'ENTREGUE NET' ||
+    val === 'PASTA INTERNET' ||
+    val === 'PRANCHETA'
+  );
 };
 
 const isCxAutorizacoesLocation = (loc?: string) => {

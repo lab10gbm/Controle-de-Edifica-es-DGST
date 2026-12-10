@@ -609,9 +609,11 @@ export const MinutaAndamentoWorkspace: React.FC<MinutaAndamentoWorkspaceProps> =
       }
 
       if (q) {
+        const linked = resolveLinkedNotification(item);
         const hay = [
           item.processoNumero,
           item.edificacao,
+          linked?.tipoProcesso,
           item.instrucao,
           item.observacaoEquipe,
           item.concluidoPor,
@@ -624,7 +626,7 @@ export const MinutaAndamentoWorkspace: React.FC<MinutaAndamentoWorkspaceProps> =
 
       return true;
     });
-  }, [items, statusFilter, acaoFilter, searchTerm]);
+  }, [items, statusFilter, acaoFilter, searchTerm, notificationById, notificationByNumber]);
 
   const handleSelectProcessFromDropdown = (proc: BuildingNotification) => {
     const shortNum = getProcessShortNumber(proc);
@@ -1402,7 +1404,7 @@ export const MinutaAndamentoWorkspace: React.FC<MinutaAndamentoWorkspaceProps> =
         </div>
       </div>
 
-      {/* Tabela Principal (4 Colunas: Processo | Próximo Passo | Instrução | Pronto) */}
+      {/* Tabela Principal (5 Colunas: Processo | Tipo de Processo | Próximo Passo | Instrução | Pronto) */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden print:border-slate-900 print:rounded-none">
         {isLoading ? (
           <div className="p-10 flex items-center justify-center gap-2.5 text-sm text-slate-600">
@@ -1428,10 +1430,11 @@ export const MinutaAndamentoWorkspace: React.FC<MinutaAndamentoWorkspaceProps> =
             <table className="w-full border-collapse text-left">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-600 print:bg-slate-100 print:border-slate-900">
-                  <th className="py-3 px-4 w-36">Processo</th>
+                  <th className="py-3 px-4 w-72 min-w-[240px]">Processo</th>
+                  <th className="py-3 px-4 w-48 min-w-[165px]">Tipo de Processo</th>
                   <th className="py-3 px-4 w-36">Próximo Passo</th>
                   <th className="py-3 px-4">Instrução / Rascunho do Oficial</th>
-                  <th className="py-3 px-4 w-56 text-right print:text-center print:w-24">
+                  <th className="py-3 px-4 w-52 text-right print:text-center print:w-24">
                     Pronto
                   </th>
                 </tr>
@@ -1484,7 +1487,7 @@ export const MinutaAndamentoWorkspace: React.FC<MinutaAndamentoWorkspaceProps> =
                             </div>
 
                             {(item.edificacao || linkedProc?.requerente || linkedProc?.edificacao) && (
-                              <div className="text-xs text-slate-600 leading-snug line-clamp-2 max-w-[180px]">
+                              <div className="text-xs font-medium text-slate-700 leading-snug break-words">
                                 {item.edificacao ||
                                   linkedProc?.requerente ||
                                   linkedProc?.edificacao}
@@ -1506,7 +1509,18 @@ export const MinutaAndamentoWorkspace: React.FC<MinutaAndamentoWorkspaceProps> =
                         )}
                       </td>
 
-                      {/* Coluna 2: Próximo Passo */}
+                      {/* Coluna 2: Tipo de Processo */}
+                      <td className="py-3.5 px-4 align-top">
+                        {linkedProc?.tipoProcesso ? (
+                          <span className="inline-block text-xs font-semibold text-slate-800 leading-snug">
+                            {linkedProc.tipoProcesso}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-400">-</span>
+                        )}
+                      </td>
+
+                      {/* Coluna 3: Próximo Passo */}
                       <td className="py-3.5 px-4 align-top">
                         {isEditing ? (
                           <select

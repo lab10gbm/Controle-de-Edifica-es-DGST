@@ -164,14 +164,19 @@ service cloud.firestore {
 
     function isValidDadosDgstMap(dgst) {
       return dgst is map
-        && dgst.keys().size() <= 19
+        && dgst.keys().size() <= 23
         && dgst.keys().hasOnly([
           'daem', 'daemRetificado', 'receita', 'valorPrevisto', 'finalidade',
           'credenciado', 'numeroCredenciado', 'analistaCompleto', 'vistoriador',
           'dataVistoria', 'tipoDocumentoGerado', 'statusPortal', 'parecerTexto',
           'justificativaTexto', 'bilheteTexto', 'historicoPareceres',
-          'documentosAnexados', 'blocosRecebidos', 'ultimaSincronizacao'
+          'documentosAnexados', 'blocosRecebidos', 'pdfUrl', 'pdfTitulo',
+          'pdfTextoResumo', 'nomePossivelmenteTruncadoPdf', 'ultimaSincronizacao'
         ])
+        && (!('pdfUrl' in dgst) || (dgst.pdfUrl is string && dgst.pdfUrl.size() <= 600))
+        && (!('pdfTitulo' in dgst) || (dgst.pdfTitulo is string && dgst.pdfTitulo.size() <= 240))
+        && (!('pdfTextoResumo' in dgst) || (dgst.pdfTextoResumo is string && dgst.pdfTextoResumo.size() <= 4000))
+        && (!('nomePossivelmenteTruncadoPdf' in dgst) || dgst.nomePossivelmenteTruncadoPdf is bool)
         && (!('historicoPareceres' in dgst) || (dgst.historicoPareceres is list && dgst.historicoPareceres.size() <= 50))
         && (!('documentosAnexados' in dgst) || (dgst.documentosAnexados is list && dgst.documentosAnexados.size() <= 80))
         && (!('blocosRecebidos' in dgst) || (dgst.blocosRecebidos is list && dgst.blocosRecebidos.size() <= 10));
@@ -373,6 +378,50 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMinutaVistoriaAcao(val) {
+      return val is string && val.size() >= 8 && val.size() <= 24 && val in [
+        'VISTORIAR',
+        'NOTIFICAR',
+        'VISTORIAR_NOTIFICAR'
+      ];
+    }
+
+    function isValidMinutaVistoria(data, minutaId) {
+      return data.keys().hasAll([
+          'id', 'scope', 'ownerUid', 'autorNome', 'processoId', 'processoNumero',
+          'anoExercicio', 'edificacao', 'tipoAcao', 'instrucao', 'statusExecucao',
+          'concluidoPor', 'concluidoPorUid', 'concluidoEm', 'observacaoEquipe',
+          'arquivado', 'ordem', 'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'scope', 'ownerUid', 'autorNome', 'processoId', 'processoNumero',
+          'anoExercicio', 'edificacao', 'tipoAcao', 'instrucao', 'statusExecucao',
+          'concluidoPor', 'concluidoPorUid', 'concluidoEm', 'observacaoEquipe',
+          'arquivado', 'ordem', 'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.id == minutaId
+        && data.scope == 'sst_10gbm'
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.autorNome is string && data.autorNome.size() >= 1 && data.autorNome.size() <= 160
+        && data.processoId is string && data.processoId.size() <= 128
+        && data.processoNumero is string && data.processoNumero.size() >= 1 && data.processoNumero.size() <= 64
+        && data.anoExercicio is string && data.anoExercicio.size() <= 4
+        && data.edificacao is string && data.edificacao.size() <= 300
+        && isValidMinutaVistoriaAcao(data.tipoAcao)
+        && data.instrucao is string && data.instrucao.size() <= 4000
+        && isValidMinutaStatus(data.statusExecucao)
+        && data.concluidoPor is string && data.concluidoPor.size() <= 160
+        && data.concluidoPorUid is string && data.concluidoPorUid.size() <= 128
+        && data.concluidoEm is string && data.concluidoEm.size() <= 64
+        && data.observacaoEquipe is string && data.observacaoEquipe.size() <= 1000
+        && data.arquivado is bool
+        && data.ordem is number && data.ordem >= 0 && data.ordem <= 1000000
+        && data.criadoEm is string && data.criadoEm.size() <= 64
+        && data.atualizadoEm is string && data.atualizadoEm.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Documento de verificação de conectividade inicial (somente leitura pontual)
     // -------------------------------------------------------------------------
@@ -403,6 +452,37 @@ service cloud.firestore {
 
       allow update: if isValidId(minutaId)
         && isValidMinutaAndamento(incoming(), minutaId)
+        && incoming().id == existing().id
+        && incoming().scope == existing().scope
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().autorNome == existing().autorNome
+        && incoming().criadoEm == existing().criadoEm
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'processoId', 'processoNumero', 'anoExercicio', 'edificacao',
+          'tipoAcao', 'instrucao', 'statusExecucao', 'concluidoPor',
+          'concluidoPorUid', 'concluidoEm', 'observacaoEquipe',
+          'arquivado', 'ordem', 'atualizadoEm', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(minutaId) && resource.data.scope == 'sst_10gbm';
+    }
+
+    // -------------------------------------------------------------------------
+    // Mural Compartilhado: Minuta de Vistoria/Notificação (sst_10gbm)
+    // -------------------------------------------------------------------------
+    match /minutasVistoria/{minutaId} {
+      allow get: if isValidId(minutaId) && resource.data.scope == 'sst_10gbm';
+      allow list: if resource.data.scope == 'sst_10gbm';
+
+      allow create: if isValidId(minutaId)
+        && isValidMinutaVistoria(incoming(), minutaId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(minutaId)
+        && isValidMinutaVistoria(incoming(), minutaId)
         && incoming().id == existing().id
         && incoming().scope == existing().scope
         && incoming().ownerUid == existing().ownerUid

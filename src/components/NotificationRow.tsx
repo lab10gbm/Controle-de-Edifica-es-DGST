@@ -2,6 +2,7 @@ import React from 'react';
 import { BuildingNotification } from '../types';
 import { formatDateBR, formatProcesso, formatProcessoNumeroAno, calcularPrazoProcesso, resolveProcessStatusDisplay } from '../utils/helpers';
 import { cleanProcessLinkValue, ProcessLinkInfo } from '../utils/processLinks';
+import { extractDgstMilestones } from '../utils/dgstTampermonkey';
 import { RowExpandedDetails } from './RowExpandedDetails';
 import { ChevronDown, ChevronUp, AlertCircle, CheckCircle2, FileText, Clock, Link2, ArrowRight, CornerDownRight, Trash2 } from 'lucide-react';
 
@@ -535,47 +536,82 @@ export const NotificationRow: React.FC<NotificationRowProps> = React.memo(({
               </span>
             </div>
 
-            <div className="text-[10.5px] font-sans mt-0.5">
-              {prazoInfo.hasDataPronto ? (
-                prazoInfo.concluidoNoPrazo ? (
-                  <span className="text-emerald-700 font-medium" title={`Pronto em ${prazoInfo.dataProntoBR} (${prazoInfo.diasNaSST}d na SST)`}>
-                    Pronto em {prazoInfo.dataProntoBR} (no prazo)
-                  </span>
-                ) : (
-                  <span className="text-emerald-700 font-medium" title={`Pronto em ${prazoInfo.dataProntoBR} (${prazoInfo.diasNaSST}d na SST, ${prazoInfo.diasEmAtraso}d após limite)`}>
-                    Pronto em {prazoInfo.dataProntoBR} ({prazoInfo.diasEmAtraso}d atraso)
-                  </span>
-                )
-              ) : prazoInfo.isConcluido ? (
-                <span className="text-emerald-700 font-medium">Concluído / Entregue</span>
-              ) : prazoInfo.indeferidoPorDecursoBilhete ? (
-                <span className="text-amber-800 font-bold" title={`Alerta: bilhete excedeu 15 dias em ${prazoInfo.dataIndeferimentoBR} — passível de indeferimento manual`}>
-                  Alerta: bilhete &gt;15d (Saldo {prazoInfo.saldoDiasRestantes}d)
-                </span>
-              ) : prazoInfo.prazoBilheteAtivo ? (
-                <span className="text-purple-700 font-semibold" title={`Relógio principal pausado com ${prazoInfo.saldoDiasRestantes}d restantes`}>
-                  Pausado ({prazoInfo.diasRestantes}d p/ retorno · Saldo {prazoInfo.saldoDiasRestantes}d)
-                </span>
-              ) : prazoInfo.isVencido ? (
-                <span className="text-red-700 font-bold">
-                  Vencido ({prazoInfo.diasEmAtraso}d em atraso)
-                </span>
-              ) : prazoInfo.diasRestantes === 0 ? (
-                <span className="text-orange-700 font-bold">
-                  Vence hoje
-                </span>
-              ) : prazoInfo.diasRestantes !== null && prazoInfo.diasRestantes <= 5 ? (
-                <span className="text-orange-700 font-bold">
-                  {prazoInfo.diasRestantes} {prazoInfo.diasRestantes === 1 ? 'dia restante' : 'dias restantes'}
-                </span>
-              ) : (
-                <span className="text-blue-700 font-medium">
-                  {prazoInfo.diasRestantes !== null
-                    ? `${prazoInfo.diasRestantes} dias restantes`
-                    : 'No prazo'}
-                </span>
-              )}
-            </div>
+            {(() => {
+              const dgstMilestones = extractDgstMilestones(
+                notification.dadosDgst?.historicoPareceres,
+                notification.detalhesSST?.dataPronto,
+                notification.detalhesSST?.dataEntregue
+              );
+              const dataEntregueDisplay =
+                notification.detalhesSST?.dataEntregue || dgstMilestones.entregue?.dataBR;
+              const dataProntoFallback = dgstMilestones.pronto?.dataBR;
+              const hasProntoEffective = prazoInfo.hasDataPronto || Boolean(dataProntoFallback);
+              const prontoBRDisplay = prazoInfo.hasDataPronto
+                ? prazoInfo.dataProntoBR
+                : formatDateBR(dataProntoFallback);
+
+              return (
+                <div className="text-[10.5px] font-sans mt-0.5 space-y-0.5">
+                  {hasProntoEffective ? (
+                    prazoInfo.hasDataPronto ? (
+                      prazoInfo.concluidoNoPrazo ? (
+                        <span className="text-emerald-700 font-semibold block" title={`Pronto em ${prontoBRDisplay} (${prazoInfo.diasNaSST}d na SST)`}>
+                          Pronto em {prontoBRDisplay} (no prazo)
+                        </span>
+                      ) : (
+                        <span className="text-emerald-700 font-semibold block" title={`Pronto em ${prontoBRDisplay} (${prazoInfo.diasNaSST}d na SST, ${prazoInfo.diasEmAtraso}d após limite)`}>
+                          Pronto em {prontoBRDisplay} ({prazoInfo.diasEmAtraso}d atraso)
+                        </span>
+                      )
+                    ) : (
+                      <span className="text-emerald-700 font-semibold block" title={`Pronto em ${prontoBRDisplay}`}>
+                        Pronto em {prontoBRDisplay}
+                      </span>
+                    )
+                  ) : prazoInfo.isConcluido ? (
+                    <span className="text-emerald-700 font-semibold block">
+                      {dataEntregueDisplay
+                        ? `Entregue em ${formatDateBR(dataEntregueDisplay)}`
+                        : 'Concluído / Entregue'}
+                    </span>
+                  ) : prazoInfo.indeferidoPorDecursoBilhete ? (
+                    <span className="text-amber-800 font-bold" title={`Alerta: bilhete excedeu 15 dias em ${prazoInfo.dataIndeferimentoBR} — passível de indeferimento manual`}>
+                      Alerta: bilhete &gt;15d (Saldo {prazoInfo.saldoDiasRestantes}d)
+                    </span>
+                  ) : prazoInfo.prazoBilheteAtivo ? (
+                    <span className="text-purple-700 font-semibold" title={`Relógio principal pausado com ${prazoInfo.saldoDiasRestantes}d restantes`}>
+                      Pausado ({prazoInfo.diasRestantes}d p/ retorno · Saldo {prazoInfo.saldoDiasRestantes}d)
+                    </span>
+                  ) : prazoInfo.isVencido ? (
+                    <span className="text-red-700 font-bold">
+                      Vencido ({prazoInfo.diasEmAtraso}d em atraso)
+                    </span>
+                  ) : prazoInfo.diasRestantes === 0 ? (
+                    <span className="text-orange-700 font-bold">
+                      Vence hoje
+                    </span>
+                  ) : prazoInfo.diasRestantes !== null && prazoInfo.diasRestantes <= 5 ? (
+                    <span className="text-orange-700 font-bold">
+                      {prazoInfo.diasRestantes} {prazoInfo.diasRestantes === 1 ? 'dia restante' : 'dias restantes'}
+                    </span>
+                  ) : (
+                    <span className="text-blue-700 font-medium">
+                      {prazoInfo.diasRestantes !== null
+                        ? `${prazoInfo.diasRestantes} dias restantes`
+                        : 'No prazo'}
+                    </span>
+                  )}
+                  {hasProntoEffective && dataEntregueDisplay && (
+                    <span
+                      className="text-blue-700 font-semibold block"
+                      title={`Documento entregue ao requerente em ${formatDateBR(dataEntregueDisplay)}`}
+                    >
+                      Entregue em {formatDateBR(dataEntregueDisplay)}
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </td>
 
@@ -599,7 +635,11 @@ export const NotificationRow: React.FC<NotificationRowProps> = React.memo(({
 
             {/* Data do documento abaixo (coluna AO DIRETOR) */}
             {(() => {
-              const rawDataDoc = notification.detalhesSST?.dataAoDiretor || notification.detalhesSST?.aoDiretor;
+              const dgstDiretorDate = extractDgstMilestones(notification.dadosDgst?.historicoPareceres).diretor?.dataBR;
+              const rawDataDoc =
+                notification.detalhesSST?.dataAoDiretor ||
+                dgstDiretorDate ||
+                notification.detalhesSST?.aoDiretor;
               const formattedDataDoc = rawDataDoc && rawDataDoc !== '- - - -' && rawDataDoc !== '-' ? formatDateBR(rawDataDoc) : '';
               if (!formattedDataDoc || formattedDataDoc === '-') return null;
 

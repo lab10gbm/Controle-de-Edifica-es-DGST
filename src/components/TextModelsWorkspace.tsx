@@ -26,6 +26,7 @@ import {
 } from '../types/textTemplate';
 import {
   buildLeSimplifiedContent,
+  CAA_EXIGENCIAS_LIST,
   DEFAULT_TEXT_TEMPLATES,
   LE_CLAUSE_COM_GAS,
   LE_CLAUSE_SEM_GAS,
@@ -138,6 +139,10 @@ export const TextModelsWorkspace: React.FC<TextModelsWorkspaceProps> = ({
   const [fieldValuesByTpl, setFieldValuesByTpl] = useState<
     Record<string, Record<string, string>>
   >({});
+
+  // Exigências adicionais marcadas para o modelo CAA
+  const [selectedCaaExigencias, setSelectedCaaExigencias] = useState<number[]>([]);
+  const [caaExigenciaSearch, setCaaExigenciaSearch] = useState('');
 
   const [isEditing, setIsEditing] = useState(false);
   const [isCreatingNew, setIsCreatingNew] = useState(false);
@@ -445,7 +450,40 @@ export const TextModelsWorkspace: React.FC<TextModelsWorkspaceProps> = ({
       }
     }
 
-    const baseText = text.replace(/[\r\n]+$/, '');
+    let baseText = text.replace(/[\r\n]+$/, '');
+
+    if (
+      activeTemplate.id === 'modelo-caa-simplificado' &&
+      selectedCaaExigencias.length > 0
+    ) {
+      const selectedSet = new Set(selectedCaaExigencias);
+      const selectedItems = CAA_EXIGENCIAS_LIST.filter((item) =>
+        selectedSet.has(item.ordem)
+      );
+
+      if (selectedItems.length > 0) {
+        let maxItemNumber = 0;
+        for (const line of baseText.split('\n')) {
+          const m = line.trim().match(/^(\d+)\s*[-–.)]/);
+          if (m) {
+            const num = parseInt(m[1], 10);
+            if (Number.isFinite(num) && num > maxItemNumber) {
+              maxItemNumber = num;
+            }
+          }
+        }
+
+        const appendedLines = selectedItems.map((item, idx) => {
+          const itemNum = maxItemNumber + idx + 1;
+          return `${itemNum}- ${item.texto}`;
+        });
+
+        baseText = baseText
+          ? `${baseText}\n${appendedLines.join('\n')}`
+          : appendedLines.join('\n');
+      }
+    }
+
     return baseText ? `${baseText}\n` : '';
   }, [
     activeTemplate,
@@ -454,7 +492,67 @@ export const TextModelsWorkspace: React.FC<TextModelsWorkspaceProps> = ({
     customIdsSet,
     activeFields,
     activeValues,
+    selectedCaaExigencias,
   ]);
+
+  const filteredCaaExigencias = useMemo(() => {
+    const term = caaExigenciaSearch.trim().toLowerCase();
+    if (!term) return CAA_EXIGENCIAS_LIST;
+    return CAA_EXIGENCIAS_LIST.filter(
+      (item) =>
+        String(item.ordem).includes(term) ||
+        item.texto.toLowerCase().includes(term)
+    );
+  }, [caaExigenciaSearch]);
+
+  const caaNextItemStartNumber = useMemo(() => {
+    if (!activeTemplate || activeTemplate.id !== 'modelo-caa-simplificado') return 5;
+    let maxNum = 0;
+    for (const line of activeTemplate.conteudo.split('\n')) {
+      const m = line.trim().match(/^(\d+)\s*[-–.)]/);
+      if (m) {
+        const num = parseInt(m[1], 10);
+        if (Number.isFinite(num) && num > maxNum) maxNum = num;
+      }
+    }
+    return maxNum + 1;
+  }, [activeTemplate]);
+
+  const caaAssignedNumberByOrdem = useMemo(() => {
+    const selectedSet = new Set(selectedCaaExigencias);
+    const map = new Map<number, number>();
+    let cursor = caaNextItemStartNumber;
+    for (const item of CAA_EXIGENCIAS_LIST) {
+      if (selectedSet.has(item.ordem)) {
+        map.set(item.ordem, cursor);
+        cursor += 1;
+      }
+    }
+    return map;
+  }, [selectedCaaExigencias, caaNextItemStartNumber]);
+
+  const toggleCaaExigencia = (ordem: number) => {
+    setSelectedCaaExigencias((prev) =>
+      prev.includes(ordem) ? prev.filter((id) => id !== ordem) : [...prev, ordem]
+    );
+  };
+
+  const allVisibleCaaSelected =
+    filteredCaaExigencias.length > 0 &&
+    filteredCaaExigencias.every((item) => selectedCaaExigencias.includes(item.ordem));
+
+  const toggleAllVisibleCaaExigencias = () => {
+    const visibleIds = filteredCaaExigencias.map((item) => item.ordem);
+    setSelectedCaaExigencias((prev) => {
+      if (allVisibleCaaSelected) {
+        const visibleSet = new Set(visibleIds);
+        return prev.filter((id) => !visibleSet.has(id));
+      }
+      const next = new Set(prev);
+      for (const id of visibleIds) next.add(id);
+      return Array.from(next);
+    });
+  };
 
   const isCustomizedDefault = activeTemplate
     ? DEFAULT_TEMPLATE_MAP.has(activeTemplate.id) && customIdsSet.has(activeTemplate.id)
@@ -1335,6 +1433,130 @@ export const TextModelsWorkspace: React.FC<TextModelsWorkspaceProps> = ({
                   </pre>
                 </div>
               </div>
+
+              {/* Dashboard Exigências para o modelo CAA */}
+              {activeTemplate.id === 'modelo-caa-simplificado' && (
+                <div className="border border-slate-300 rounded-xl bg-white overflow-hidden">
+                  <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900">
+                        Exigências
+                      </h4>
+                      <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
+                        {selectedCaaExigencias.length === 0
+                          ? 'Marque as exigências desejadas abaixo para incluí-las automaticamente no texto do CAA acima.'
+                          : `${selectedCaaExigencias.length} de ${CAA_EXIGENCIAS_LIST.length} exigência(s) adicionada(s) ao modelo acima.`}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={caaExigenciaSearch}
+                          onChange={(e) => setCaaExigenciaSearch(e.target.value)}
+                          placeholder="Filtrar exigência..."
+                          className="w-48 sm:w-56 pl-8 pr-2.5 py-1.5 text-xs text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:border-red-700"
+                        />
+                      </div>
+                      {selectedCaaExigencias.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCaaExigencias([])}
+                          className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          Limpar marcadas
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="max-h-[420px] overflow-y-auto">
+                    <table className="w-full border-collapse text-left">
+                      <thead className="bg-stone-100 border-b border-slate-300 sticky top-0 z-10">
+                        <tr>
+                          <th className="w-24 px-3 py-2 text-xs font-bold text-slate-800 border-r border-slate-300 select-none">
+                            <label className="inline-flex items-center gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={allVisibleCaaSelected}
+                                onChange={toggleAllVisibleCaaExigencias}
+                                aria-label="Selecionar todas as exigências"
+                                className="w-4 h-4 rounded border-slate-400 text-red-700 focus:ring-red-700 cursor-pointer"
+                              />
+                              <span>Ordem</span>
+                            </label>
+                          </th>
+                          <th className="px-3 py-2 text-xs font-bold text-slate-800">
+                            Descrição
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 text-xs sm:text-[13px]">
+                        {filteredCaaExigencias.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={2}
+                              className="px-4 py-6 text-center text-xs text-slate-500"
+                            >
+                              Nenhuma exigência encontrada para "{caaExigenciaSearch}".
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredCaaExigencias.map((item, idx) => {
+                            const isChecked = selectedCaaExigencias.includes(item.ordem);
+                            const assignedNum = caaAssignedNumberByOrdem.get(item.ordem);
+
+                            return (
+                              <tr
+                                key={item.ordem}
+                                onClick={() => toggleCaaExigencia(item.ordem)}
+                                className={`cursor-pointer transition-colors ${
+                                  isChecked
+                                    ? 'bg-amber-50/90 hover:bg-amber-100/70'
+                                    : idx % 2 === 1
+                                      ? 'bg-stone-50/70 hover:bg-slate-100/80'
+                                      : 'bg-white hover:bg-slate-100/80'
+                                }`}
+                              >
+                                <td
+                                  className="px-3 py-2.5 align-top border-r border-slate-200 tabular-nums font-medium text-slate-800 whitespace-nowrap"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                                    <input
+                                      type="checkbox"
+                                      checked={isChecked}
+                                      onChange={() => toggleCaaExigencia(item.ordem)}
+                                      className="w-4 h-4 rounded border-slate-400 text-red-700 focus:ring-red-700 cursor-pointer"
+                                    />
+                                    <span className={isChecked ? 'font-bold text-slate-950' : ''}>
+                                      {item.ordem}
+                                    </span>
+                                  </label>
+                                </td>
+                                <td className="px-3 py-2.5 align-top text-slate-800 leading-relaxed">
+                                  <div className="flex items-start justify-between gap-3">
+                                    <span className={isChecked ? 'font-medium text-slate-950' : ''}>
+                                      {item.texto}
+                                    </span>
+                                    {assignedNum !== undefined && (
+                                      <span className="text-[11px] font-bold text-red-700 whitespace-nowrap shrink-0 tabular-nums pt-0.5">
+                                        Item {assignedNum}
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </div>
           ) : null}
         </div>
