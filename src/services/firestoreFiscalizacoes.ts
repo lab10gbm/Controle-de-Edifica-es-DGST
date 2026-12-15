@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -19,6 +20,11 @@ import {
   FiscalizacaoRecord,
   FiscalizacaoStatus,
 } from '../types/fiscalizacao';
+import {
+  buildFiscalizacaoSearchTokens,
+  extractDigits,
+  normalizeToISODateSafe,
+} from '../utils/v2Mapping';
 import {
   ensureUserProfile,
   ensureWorkspaceRoot,
@@ -49,7 +55,7 @@ function sanitizeHistoricoAtos(list?: FiscalizacaoAto[]): FiscalizacaoAto[] {
   });
 }
 
-function buildUpdatableFiscalizacaoFields(
+export function buildUpdatableFiscalizacaoFields(
   record: FiscalizacaoRecord,
   nowISO: string
 ): Record<string, unknown> {
@@ -61,16 +67,27 @@ function buildUpdatableFiscalizacaoFields(
     ? Math.max(0, Number(record.codigo))
     : 0;
 
+  const dataExpedicao = clampStr(record.dataExpedicao || '', 40);
+  const dataValidade = clampStr(record.dataValidade || '', 40);
+  const dataExpedicaoISO = normalizeToISODateSafe(dataExpedicao);
+  const dataValidadeISO = normalizeToISODateSafe(dataValidade);
+  const cpfCnpjLimpo = clampStr(extractDigits(record.documentoCpfCnpj), 20);
+  const tokensBusca = buildFiscalizacaoSearchTokens(record);
+
   return {
+    schemaVersion: 2,
     codigo,
     edificacao: clampStr(record.edificacao || 'EM BRANCO', 300),
     documentoCpfCnpj: clampStr(record.documentoCpfCnpj || '', 40),
+    cpfCnpjLimpo,
     enderecoCompleto: clampStr(record.enderecoCompleto || '', 400),
     municipio: clampStr(record.municipio || 'Não Informado', 120),
     processoVinculado: clampStr(record.processoVinculado || '', 120),
     status,
-    dataExpedicao: clampStr(record.dataExpedicao || '', 40),
-    dataValidade: clampStr(record.dataValidade || '', 40),
+    dataExpedicao,
+    dataExpedicaoISO,
+    dataValidade,
+    dataValidadeISO,
     anoExpedicao: clampStr(record.anoExpedicao || '', 4),
     rgFiscal: clampStr(record.rgFiscal || '', 40),
     fiscalResponsavel: clampStr(record.fiscalResponsavel || '', 160),
@@ -80,6 +97,7 @@ function buildUpdatableFiscalizacaoFields(
     historicoTexto: clampStr(record.historicoTexto || '', 2000),
     redacao: clampStr(record.redacao || '', 4000),
     observacoes: clampStr(record.observacoes || '', 2000),
+    tokensBusca,
     atualizadoEm: clampStr(record.atualizadoEm || nowISO, 64),
   };
 }
@@ -96,15 +114,19 @@ function fromFirestoreFiscalizacaoDoc(
     id: String(data.id || docId),
     scope: typeof data.scope === 'string' ? data.scope : WORKSPACE_ID,
     ownerUid: data.ownerUid,
+    schemaVersion: typeof data.schemaVersion === 'number' ? data.schemaVersion : 1,
     codigo: typeof data.codigo === 'number' ? data.codigo : 0,
     edificacao: data.edificacao || '',
     documentoCpfCnpj: data.documentoCpfCnpj || '',
+    cpfCnpjLimpo: typeof data.cpfCnpjLimpo === 'string' ? data.cpfCnpjLimpo : undefined,
     enderecoCompleto: data.enderecoCompleto || '',
     municipio: data.municipio || 'Não Informado',
     processoVinculado: data.processoVinculado || '',
     status,
     dataExpedicao: data.dataExpedicao || '',
+    dataExpedicaoISO: typeof data.dataExpedicaoISO === 'string' ? data.dataExpedicaoISO : undefined,
     dataValidade: data.dataValidade || '',
+    dataValidadeISO: typeof data.dataValidadeISO === 'string' ? data.dataValidadeISO : undefined,
     anoExpedicao: data.anoExpedicao || '',
     rgFiscal: data.rgFiscal || '',
     fiscalResponsavel: data.fiscalResponsavel || '',
@@ -114,6 +136,7 @@ function fromFirestoreFiscalizacaoDoc(
     historicoTexto: data.historicoTexto || '',
     redacao: data.redacao || '',
     observacoes: data.observacoes || '',
+    tokensBusca: Array.isArray(data.tokensBusca) ? data.tokensBusca : undefined,
     criadoEm: data.criadoEm || new Date().toISOString(),
     atualizadoEm: data.atualizadoEm || new Date().toISOString(),
   };
@@ -122,13 +145,19 @@ function fromFirestoreFiscalizacaoDoc(
 export function subscribeToFiscalizacoes(
   _uid: string,
   onData: (records: FiscalizacaoRecord[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  options?: { yearFilter?: string; maxLimit?: number }
 ): Unsubscribe {
   const path = `workspaces/${WORKSPACE_ID}/fiscalizacoes`;
-  const q = query(
-    collection(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes'),
-    where('scope', '==', WORKSPACE_ID)
-  );
+  const constraints = [where('scope', '==', WORKSPACE_ID)] as Parameters<typeof query>[1][];
+  if (options?.yearFilter && /^\d{4}$/.test(options.yearFilter)) {
+    constraints.push(where('anoExpedicao', '==', options.yearFilter));
+  }
+  if (options?.maxLimit && options.maxLimit > 0) {
+    constraints.push(limit(options.maxLimit));
+  }
+
+  const q = query(collection(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes'), ...constraints);
   return onSnapshot(
     q,
     (snapshot) => {
@@ -152,6 +181,22 @@ export function subscribeToFiscalizacoes(
   );
 }
 
+export async function fetchAllFiscalizacoesOnce(): Promise<FiscalizacaoRecord[]> {
+  const path = `workspaces/${WORKSPACE_ID}/fiscalizacoes`;
+  try {
+    const q = query(
+      collection(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes'),
+      where('scope', '==', WORKSPACE_ID)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => fromFirestoreFiscalizacaoDoc(d.data(), d.id))
+      .sort((a, b) => a.codigo - b.codigo);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
 export async function saveFiscalizacaoToFirestore(
   uid: string,
   record: FiscalizacaoRecord,
@@ -168,13 +213,14 @@ export async function saveFiscalizacaoToFirestore(
   const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes', safeId);
 
   try {
+    const batch = writeBatch(db);
     if (isEditing) {
-      await updateDoc(docRef, {
+      batch.update(docRef, {
         ...updatable,
         updatedAt: serverTimestamp(),
       });
     } else {
-      await setDoc(docRef, {
+      batch.set(docRef, {
         ...updatable,
         id: safeId,
         scope: WORKSPACE_ID,
@@ -185,11 +231,37 @@ export async function saveFiscalizacaoToFirestore(
       });
     }
 
+    // Sincroniza subcoleção /atos/{atoId} para histórico normalizado de atos fiscais
+    const sanitizedAtos = (updatable.historicoAtos as FiscalizacaoAto[]) || [];
+    for (let idx = 0; idx < sanitizedAtos.length; idx++) {
+      const ato = sanitizedAtos[idx];
+      const safeAtoId = sanitizeDocId(ato.id || `ato-${idx + 1}`);
+      const atoRef = doc(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes', safeId, 'atos', safeAtoId);
+      const atoPayload: Record<string, unknown> = {
+        id: safeAtoId,
+        scope: WORKSPACE_ID,
+        fiscalizacaoId: safeId,
+        data: clampStr(ato.data, 20),
+        tipoAto: clampStr(ato.tipoAto, 80),
+        numeroAto: clampStr(ato.numeroAto, 40),
+        orgao: clampStr(ato.orgao, 40),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (ato.observacao) {
+        atoPayload.observacao = clampStr(ato.observacao, 400);
+      }
+      batch.set(atoRef, atoPayload);
+    }
+
+    await batch.commit();
+
     return {
       ...record,
       id: safeId,
       scope: WORKSPACE_ID,
       ownerUid: record.ownerUid || uid,
+      schemaVersion: 2,
       atualizadoEm: String(updatable.atualizadoEm),
     };
   } catch (error) {
@@ -209,7 +281,21 @@ export async function deleteFiscalizacaoFromFirestore(
   const docPath = `workspaces/${WORKSPACE_ID}/fiscalizacoes/${safeId}`;
   const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes', safeId);
   try {
-    await deleteDoc(docRef);
+    // Remove subcoleção atos antes de remover o pai
+    const atosSnap = await getDocs(
+      query(
+        collection(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes', safeId, 'atos'),
+        where('scope', '==', WORKSPACE_ID)
+      )
+    ).catch(() => null);
+    if (atosSnap && !atosSnap.empty) {
+      const batch = writeBatch(db);
+      atosSnap.docs.forEach((d) => batch.delete(d.ref));
+      batch.delete(docRef);
+      await batch.commit();
+    } else {
+      await deleteDoc(docRef);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
   }

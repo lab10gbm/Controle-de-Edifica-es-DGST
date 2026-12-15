@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useCallback, useState, useEffect, useMemo, useRef } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { DocumentData, Query, QuerySnapshot, Unsubscribe } from 'firebase/firestore';
-import { BuildingNotification, FilterState } from './types';
+import { Unsubscribe } from 'firebase/firestore';
+import { BuildingNotification, FilterState, ResumoAnualKPI } from './types';
 import { Header } from './components/Header';
 import { FilterBar } from './components/FilterBar';
 import { NotificationTable } from './components/NotificationTable';
@@ -26,15 +26,19 @@ import {
   fetchNotificationsForYearOnce,
   fetchYearBucketsOnce,
   FirestoreDiagnosticReport,
+  hydrateProcessoDetails,
   inferAnoExercicio,
   runFirestoreDiagnostic,
   saveNotificationToFirestore,
+  searchProcessosGlobal,
+  subscribeToEstatisticasAnuais,
   subscribeToNotificationsForYear,
   subscribeToYearBuckets,
   syncDgstCorrelationToFirestore,
   updateHistoricoAndDetailsInFirestore,
   WORKSPACE_ID,
 } from './services/firestoreNotifications';
+import { buildFullBackupPayloadV1AndV2 } from './services/migrationV2';
 import {
   ShieldCheck,
   Trash2,
@@ -53,6 +57,7 @@ import {
   Stethoscope,
   Radio,
   CheckCircle2,
+  Landmark,
 } from 'lucide-react';
 import {
   DgstInboxModal,
@@ -71,6 +76,7 @@ import {
 } from './utils/dgstTampermonkey';
 import { FiscalizacaoRecord } from './types/fiscalizacao';
 import { ProcessTextTemplate } from './types/textTemplate';
+import { FunesbomTemplate } from './types/funesbomTemplate';
 import { MinutaAndamentoItem, MinutaVistoriaItem } from './types/minuta';
 import {
   batchImportFiscalizacoesToFirestore,
@@ -84,6 +90,11 @@ import {
   saveTextTemplateToFirestore,
   subscribeToTextTemplates,
 } from './services/firestoreTextTemplates';
+import {
+  deleteFunesbomTemplateFromFirestore,
+  saveFunesbomTemplateToFirestore,
+  subscribeToFunesbomTemplates,
+} from './services/firestoreFunesbomTemplates';
 import {
   archiveCompletedMinutas,
   checkIsDiretorAnalise,
@@ -131,6 +142,11 @@ const TextModelsWorkspace = lazy(() =>
     default: m.TextModelsWorkspace,
   }))
 );
+const FunesbomWorkspace = lazy(() =>
+  import('./components/FunesbomWorkspace').then((m) => ({
+    default: m.FunesbomWorkspace,
+  }))
+);
 const MinutaAndamentoWorkspace = lazy(() =>
   import('./components/MinutaAndamentoWorkspace').then((m) => ({
     default: m.MinutaAndamentoWorkspace,
@@ -139,6 +155,11 @@ const MinutaAndamentoWorkspace = lazy(() =>
 const MinutaVistoriaWorkspace = lazy(() =>
   import('./components/MinutaVistoriaWorkspace').then((m) => ({
     default: m.MinutaVistoriaWorkspace,
+  }))
+);
+const MigrationAssistantModal = lazy(() =>
+  import('./components/MigrationAssistantModal').then((m) => ({
+    default: m.MigrationAssistantModal,
   }))
 );
 
@@ -203,6 +224,18 @@ export default function App() {
 
   // Cloud Notifications State
   const [notifications, setNotifications] = useState<BuildingNotification[]>([]);
+  const [extraYearsCache, setExtraYearsCache] = useState<Record<string, BuildingNotification[]>>({});
+  const [annualKPIs, setAnnualKPIs] = useState<ResumoAnualKPI[]>([]);
+  const [dualReadVersion, setDualReadVersion] = useState<number>(0);
+  const [isMigrationModalOpen, setIsMigrationModalOpen] = useState<boolean>(false);
+  const [hydratingIds, setHydratingIds] = useState<Set<string>>(() => new Set());
+  const hydratedByIdRef = useRef<Map<string, BuildingNotification>>(new Map());
+  const hydratingPromisesRef = useRef<Map<string, Promise<BuildingNotification>>>(new Map());
+  const [globalSearchResults, setGlobalSearchResults] = useState<BuildingNotification[] | null>(null);
+  const [isGlobalSearching, setIsGlobalSearching] = useState<boolean>(false);
+  const [globalSearchNotice, setGlobalSearchNotice] = useState<string | null>(null);
+  const [isLoadingAllYears, setIsLoadingAllYears] = useState<boolean>(false);
+  const [hasLoadedAllYears, setHasLoadedAllYears] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [hasInitialNotificationsLoaded, setHasInitialNotificationsLoaded] = useState<boolean>(false);
   const [diagnosticReport, setDiagnosticReport] = useState<FirestoreDiagnosticReport | null>(null);
@@ -219,6 +252,11 @@ export default function App() {
   const [textTemplates, setTextTemplates] = useState<ProcessTextTemplate[]>([]);
   const [isTextTemplatesLoading, setIsTextTemplatesLoading] = useState<boolean>(false);
   const [hasActivatedModelosTab, setHasActivatedModelosTab] = useState<boolean>(false);
+
+  // Modelos FUNESBOM State
+  const [funesbomTemplates, setFunesbomTemplates] = useState<FunesbomTemplate[]>([]);
+  const [isFunesbomTemplatesLoading, setIsFunesbomTemplatesLoading] = useState<boolean>(false);
+  const [hasActivatedFunesbomTab, setHasActivatedFunesbomTab] = useState<boolean>(false);
 
   // Minuta de Andamento e Minuta de Vistoria/Notificação State
   const [minutasAndamento, setMinutasAndamento] = useState<MinutaAndamentoItem[]>([]);
@@ -391,7 +429,47 @@ export default function App() {
     return () => {
       unsub?.();
     };
+  }, [canAccessDatabase, effectiveUid, dualReadVersion]);
+
+  // Listen to consolidated annual KPI summaries (V2)
+  useEffect(() => {
+    if (!canAccessDatabase || !effectiveUid) return;
+    let unsub: Unsubscribe | undefined;
+    try {
+      unsub = subscribeToEstatisticasAnuais(
+        (kpis) => setAnnualKPIs(kpis),
+        () => {
+          // ignore non-blocking KPI subscription failure
+        }
+      );
+    } catch {
+      // ignore
+    }
+    return () => {
+      unsub?.();
+    };
   }, [canAccessDatabase, effectiveUid]);
+
+  const applyHydrationCache = useCallback((items: BuildingNotification[]): BuildingNotification[] => {
+    return items.map((item) => {
+      if (item._hydrated !== false) return item;
+      const cached = hydratedByIdRef.current.get(item.id);
+      if (
+        cached &&
+        cached._hydrated === true &&
+        cached.atualizadoEm === item.atualizadoEm &&
+        (cached.totalHistorico ?? cached.historico.length) === (item.totalHistorico ?? 0)
+      ) {
+        return {
+          ...item,
+          historico: cached.historico,
+          dadosDgst: cached.dadosDgst || item.dadosDgst,
+          _hydrated: true,
+        };
+      }
+      return item;
+    });
+  }, []);
 
   // Listen to notifications for the selected year (or all discovered years)
   useEffect(() => {
@@ -406,16 +484,20 @@ export default function App() {
 
     const targetYears =
       selectedYear === 'TODOS'
-        ? Array.from(new Set([...remoteYears, '2024', '2025', '2026', '2027', currentYear])).filter(
-            (y) => /^\d{4}$/.test(y)
-          )
+        ? Array.from(
+            new Set(
+              remoteYears.length > 0
+                ? [...remoteYears, currentYear]
+                : ['2026', '2027', currentYear]
+            )
+          ).filter((y) => /^\d{4}$/.test(y))
         : [selectedYear];
 
     const flushMerged = (markSynced: boolean) => {
       if (cancelled) return;
       const merged: BuildingNotification[] = [];
       recordsByYear.forEach((arr) => merged.push(...arr));
-      setNotifications(merged);
+      setNotifications(applyHydrationCache(merged));
       if (markSynced) {
         setIsSyncing(false);
         setHasInitialNotificationsLoaded(true);
@@ -428,7 +510,7 @@ export default function App() {
           effectiveUid,
           yr,
           (items) => {
-            recordsByYear.set(yr, items);
+            recordsByYear.set(yr, applyHydrationCache(items));
             flushMerged(true);
           },
           (err) => {
@@ -503,7 +585,87 @@ export default function App() {
       window.clearTimeout(fallbackTimer);
       unsubs.forEach((u) => u());
     };
-  }, [canAccessDatabase, effectiveUid, selectedYear, remoteYears, currentYear]);
+  }, [canAccessDatabase, effectiveUid, selectedYear, remoteYears, currentYear, dualReadVersion, applyHydrationCache]);
+
+  const loadAllYearsForComparison = useCallback(
+    async (forceRefresh = false) => {
+      if (!canAccessDatabase || !effectiveUid) return;
+      if (selectedYear === 'TODOS' && !forceRefresh) {
+        setHasLoadedAllYears(true);
+        return;
+      }
+      if (isLoadingAllYears) return;
+      if (hasLoadedAllYears && !forceRefresh) return;
+
+      setIsLoadingAllYears(true);
+      try {
+        const discoveredYears = await fetchYearBucketsOnce(effectiveUid, forceRefresh).catch(
+          () => []
+        );
+        if (discoveredYears.length > 0) {
+          setRemoteYears((prev) =>
+            JSON.stringify(prev) === JSON.stringify(discoveredYears) ? prev : discoveredYears
+          );
+        }
+        const combinedYears = Array.from(new Set([...remoteYears, ...discoveredYears]));
+        const yearsToFetch = Array.from(
+          new Set(
+            combinedYears.length > 0
+              ? [...combinedYears, currentYear]
+              : ['2026', '2027', currentYear]
+          )
+        )
+          .filter((y) => /^\d{4}$/.test(y) && (forceRefresh || y !== selectedYear))
+          .sort();
+
+        const results = await Promise.all(
+          yearsToFetch.map(async (yr) => ({
+            yr,
+            items: await fetchNotificationsForYearOnce(effectiveUid, yr, forceRefresh).catch(
+              () => [] as BuildingNotification[]
+            ),
+          }))
+        );
+
+        setExtraYearsCache((prev) => {
+          const next = forceRefresh ? {} : { ...prev };
+          for (const { yr, items } of results) {
+            next[yr] = items;
+          }
+          return next;
+        });
+        setHasLoadedAllYears(true);
+      } finally {
+        setIsLoadingAllYears(false);
+      }
+    },
+    [
+      canAccessDatabase,
+      effectiveUid,
+      selectedYear,
+      isLoadingAllYears,
+      hasLoadedAllYears,
+      remoteYears,
+      currentYear,
+    ]
+  );
+
+  const allYearsNotifications = useMemo(() => {
+    if (selectedYear === 'TODOS') return notifications;
+    const byKey = new Map<string, BuildingNotification>();
+    Object.entries(extraYearsCache).forEach(([yr, list]) => {
+      if (yr === selectedYear) return;
+      for (const item of list) {
+        const key = `${inferAnoExercicio(item, yr)}::${item.id}`;
+        byKey.set(key, item);
+      }
+    });
+    for (const item of notifications) {
+      const key = `${inferAnoExercicio(item, selectedYear)}::${item.id}`;
+      byKey.set(key, item);
+    }
+    return Array.from(byKey.values());
+  }, [notifications, extraYearsCache, selectedYear]);
 
   // Aplica no Firestore os 2 ajustes solicitados do confronto (64442 -> DIR. DIVISÃO e cadastro 73456/2026)
   const hasAppliedOpen42FixRef = useRef(false);
@@ -747,9 +909,9 @@ export default function App() {
 
   const [filters, setFilters] = useState<FilterState>(defaultFilters);
 
-  // Active Workspace View ('listagem' | 'relatorios' | 'notificacoes' | 'modelos' | 'minuta' | 'minutaVistoria')
+  // Active Workspace View ('listagem' | 'relatorios' | 'notificacoes' | 'modelos' | 'funesbom' | 'minuta' | 'minutaVistoria')
   const [activeView, setActiveView] = useState<
-    'listagem' | 'relatorios' | 'notificacoes' | 'modelos' | 'minuta' | 'minutaVistoria'
+    'listagem' | 'relatorios' | 'notificacoes' | 'modelos' | 'funesbom' | 'minuta' | 'minutaVistoria'
   >('listagem');
   const [reportModality, setReportModality] = useState<'processos' | 'fiscalizacao'>('processos');
 
@@ -788,7 +950,7 @@ export default function App() {
       window.clearTimeout(safetyTimer);
       unsub?.();
     };
-  }, [canAccessDatabase, effectiveUid, hasActivatedNotificacoesTab]);
+  }, [canAccessDatabase, effectiveUid, hasActivatedNotificacoesTab, dualReadVersion]);
 
   // Assinatura sob demanda dos Modelos de Textos salvos no Firestore
   useEffect(() => {
@@ -819,7 +981,38 @@ export default function App() {
       window.clearTimeout(safetyTimer);
       unsub?.();
     };
-  }, [canAccessDatabase, effectiveUid, hasActivatedModelosTab]);
+  }, [canAccessDatabase, effectiveUid, hasActivatedModelosTab, dualReadVersion]);
+
+  // Assinatura sob demanda dos Modelos FUNESBOM salvos no Firestore
+  useEffect(() => {
+    if (!canAccessDatabase || !effectiveUid || !hasActivatedFunesbomTab) return;
+    setIsFunesbomTemplatesLoading(true);
+    let unsub: Unsubscribe | undefined;
+    const safetyTimer = window.setTimeout(() => setIsFunesbomTemplatesLoading(false), 3500);
+    try {
+      unsub = subscribeToFunesbomTemplates(
+        effectiveUid,
+        (items) => {
+          window.clearTimeout(safetyTimer);
+          setFunesbomTemplates(items);
+          setIsFunesbomTemplatesLoading(false);
+        },
+        (err) => {
+          window.clearTimeout(safetyTimer);
+          setIsFunesbomTemplatesLoading(false);
+          setFatalError(err);
+        }
+      );
+    } catch (err) {
+      window.clearTimeout(safetyTimer);
+      setIsFunesbomTemplatesLoading(false);
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    }
+    return () => {
+      window.clearTimeout(safetyTimer);
+      unsub?.();
+    };
+  }, [canAccessDatabase, effectiveUid, hasActivatedFunesbomTab, dualReadVersion]);
 
   // Assinatura em tempo real do mural compartilhado "Minuta de Andamento"
   useEffect(() => {
@@ -849,7 +1042,7 @@ export default function App() {
       window.clearTimeout(safetyTimer);
       unsub?.();
     };
-  }, [canAccessDatabase]);
+  }, [canAccessDatabase, dualReadVersion]);
 
   const minutasPendentesCount = useMemo(
     () => minutasAndamento.filter((m) => !m.arquivado && m.statusExecucao === 'PENDENTE').length,
@@ -884,7 +1077,7 @@ export default function App() {
       window.clearTimeout(safetyTimer);
       unsub?.();
     };
-  }, [canAccessDatabase]);
+  }, [canAccessDatabase, dualReadVersion]);
 
   const minutasVistoriaPendentesCount = useMemo(
     () => minutasVistoria.filter((m) => !m.arquivado && m.statusExecucao === 'PENDENTE').length,
@@ -951,9 +1144,14 @@ export default function App() {
     return maxNum + 1;
   }, [notifications]);
 
-  // Filtered & Sorted notifications
+  // Filtered & Sorted notifications (usa resultados globais 2014–Hoje quando a busca global está ativa)
+  const sourceNotificationsForList = useMemo(
+    () => (globalSearchResults !== null ? globalSearchResults : notifications),
+    [globalSearchResults, notifications]
+  );
+
   const filteredNotifications = useMemo(() => {
-    return notifications
+    return sourceNotificationsForList
       .filter((item) => {
         if (filters.termoBusca.trim()) {
           const term = filters.termoBusca.toLowerCase().trim();
@@ -1146,7 +1344,7 @@ export default function App() {
         if (valA > valB) return 1 * dir;
         return 0;
       });
-  }, [notifications, filters]);
+  }, [sourceNotificationsForList, filters]);
 
   const latestActionContextRef = useRef({
     user,
@@ -1155,6 +1353,7 @@ export default function App() {
     selectedYear,
     currentYear,
     notifications,
+    allYearsNotifications,
     filteredNotifications,
   });
   latestActionContextRef.current = {
@@ -1164,12 +1363,114 @@ export default function App() {
     selectedYear,
     currentYear,
     notifications,
+    allYearsNotifications,
     filteredNotifications,
   };
 
+  const ensureHydrated = useCallback(
+    async (record: BuildingNotification): Promise<BuildingNotification> => {
+      if (record._hydrated !== false) return record;
+      const cached = hydratedByIdRef.current.get(record.id);
+      if (
+        cached &&
+        cached._hydrated === true &&
+        cached.atualizadoEm === record.atualizadoEm &&
+        (cached.totalHistorico ?? cached.historico.length) === (record.totalHistorico ?? 0)
+      ) {
+        return {
+          ...record,
+          historico: cached.historico,
+          dadosDgst: cached.dadosDgst || record.dadosDgst,
+          _hydrated: true,
+        };
+      }
+
+      const existingPromise = hydratingPromisesRef.current.get(record.id);
+      if (existingPromise) return existingPromise;
+
+      setHydratingIds((prev) => {
+        const next = new Set(prev);
+        next.add(record.id);
+        return next;
+      });
+
+      const promise = (async () => {
+        try {
+          const hydrated = await hydrateProcessoDetails(record, false);
+          hydratedByIdRef.current.set(hydrated.id, hydrated);
+          const patchArr = (arr: BuildingNotification[]) =>
+            arr.map((n) => (n.id === hydrated.id ? hydrated : n));
+          setNotifications((prev) => patchArr(prev));
+          setGlobalSearchResults((prev) => (prev ? patchArr(prev) : prev));
+          setEditingRecord((prev) => (prev && prev.id === hydrated.id ? hydrated : prev));
+          setSinglePrintRecord((prev) => (prev && prev.id === hydrated.id ? hydrated : prev));
+          return hydrated;
+        } finally {
+          hydratingPromisesRef.current.delete(record.id);
+          setHydratingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(record.id);
+            return next;
+          });
+        }
+      })();
+
+      hydratingPromisesRef.current.set(record.id, promise);
+      return promise;
+    },
+    []
+  );
+
   // Handlers
+  const handleClearGlobalSearch = useCallback(() => {
+    setGlobalSearchResults(null);
+    setGlobalSearchNotice(null);
+  }, []);
+
+  const handleGlobalSearch = useCallback(
+    async (term: string) => {
+      if (!canAccessDatabase || !effectiveUid) return;
+      const clean = term.trim();
+      if (clean.length < 2) {
+        addToast('info', 'Digite ao menos 2 caracteres para buscar em todos os anos (2014–Hoje).');
+        return;
+      }
+      setIsGlobalSearching(true);
+      setGlobalSearchNotice(null);
+      try {
+        const res = await searchProcessosGlobal(clean);
+        const mapped = applyHydrationCache(res.records);
+        setGlobalSearchResults(mapped);
+        setGlobalSearchNotice(res.notice || null);
+        addToast(
+          'info',
+          'Busca global 2014–Hoje concluída',
+          `${mapped.length} processo(s) carregado(s) para análise de "${clean}".`
+        );
+      } catch (err) {
+        addToast(
+          'warning',
+          'Falha na busca global',
+          err instanceof Error ? err.message : String(err)
+        );
+      } finally {
+        setIsGlobalSearching(false);
+      }
+    },
+    [canAccessDatabase, effectiveUid, applyHydrationCache, addToast]
+  );
+
+  useEffect(() => {
+    if (!filters.termoBusca.trim() && globalSearchResults !== null) {
+      setGlobalSearchResults(null);
+      setGlobalSearchNotice(null);
+    }
+  }, [filters.termoBusca, globalSearchResults]);
+
   const handleResetFilters = useCallback(() => {
     setFilters(defaultFilters);
+    setGlobalSearchResults(null);
+    setGlobalSearchNotice(null);
     addToast('info', 'Filtros redefinidos', 'Visualizando todos os registros ativos em ordem numérica.');
   }, [addToast]);
 
@@ -1182,10 +1483,16 @@ export default function App() {
     setIsImportModalOpen(true);
   }, []);
 
-  const handleEdit = useCallback((notification: BuildingNotification) => {
-    setEditingRecord(notification);
-    setIsRecordModalOpen(true);
-  }, []);
+  const handleEdit = useCallback(
+    (notification: BuildingNotification) => {
+      setEditingRecord(notification);
+      setIsRecordModalOpen(true);
+      if (notification._hydrated === false) {
+        void ensureHydrated(notification);
+      }
+    },
+    [ensureHydrated]
+  );
 
   const handleCloseRecordModal = useCallback(() => {
     setIsRecordModalOpen(false);
@@ -1292,6 +1599,27 @@ export default function App() {
         await syncDgstCorrelationToFirestore(effectiveUid, reciprocalUpdates, [], fallbackYear);
       }
 
+      if (saved._hydrated !== false) {
+        hydratedByIdRef.current.set(saved.id, saved);
+      } else {
+        hydratedByIdRef.current.delete(saved.id);
+      }
+      setGlobalSearchResults((prev) =>
+        prev ? prev.map((n) => (n.id === saved.id ? saved : n)) : prev
+      );
+
+      const savedYear = saved.anoExercicio || inferAnoExercicio(saved, fallbackYear);
+      setExtraYearsCache((prev) => {
+        if (!prev[savedYear]) return prev;
+        const exists = prev[savedYear].some((n) => n.id === saved.id);
+        return {
+          ...prev,
+          [savedYear]: exists
+            ? prev[savedYear].map((n) => (n.id === saved.id ? saved : n))
+            : [saved, ...prev[savedYear]],
+        };
+      });
+
       if (selectedYear !== 'TODOS' && saved.anoExercicio && saved.anoExercicio !== selectedYear) {
         setSelectedYear(saved.anoExercicio);
       }
@@ -1318,11 +1646,13 @@ export default function App() {
       effectiveUid: activeUid,
       canAccessDatabase: activeAccess,
       notifications: currentNotifs,
+      allYearsNotifications: allNotifs,
       selectedYear: selYear,
       currentYear: curYear,
     } = latestActionContextRef.current;
     if (!activeAccess || !activeUid) return;
-    const target = currentNotifs.find((n) => n.id === id);
+    const target =
+      currentNotifs.find((n) => n.id === id) || allNotifs.find((n) => n.id === id);
     if (!target) return;
 
     const timestamp = `${new Date().toLocaleDateString('pt-BR')} ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
@@ -1338,6 +1668,18 @@ export default function App() {
 
     try {
       await updateHistoricoAndDetailsInFirestore(activeUid, target, newHistorico, fallbackYear);
+      const targetYear = inferAnoExercicio(target, fallbackYear);
+      setExtraYearsCache((prev) => {
+        if (!prev[targetYear]) return prev;
+        return {
+          ...prev,
+          [targetYear]: prev[targetYear].map((n) =>
+            n.id === target.id
+              ? { ...n, historico: newHistorico, atualizadoEm: new Date().toISOString() }
+              : n
+          ),
+        };
+      });
       addToast('success', 'Despacho salvo no Firestore!', 'Novo evento gravado na linha do tempo do processo.');
     } catch (err) {
       setFatalError(err instanceof Error ? err : new Error(String(err)));
@@ -1349,10 +1691,16 @@ export default function App() {
     setIsPrintModalOpen(true);
   }, []);
 
-  const handlePrintSingle = useCallback((notification: BuildingNotification) => {
-    setSinglePrintRecord(notification);
-    setIsPrintModalOpen(true);
-  }, []);
+  const handlePrintSingle = useCallback(
+    (notification: BuildingNotification) => {
+      setSinglePrintRecord(notification);
+      setIsPrintModalOpen(true);
+      if (notification._hydrated === false) {
+        void ensureHydrated(notification);
+      }
+    },
+    [ensureHydrated]
+  );
 
   const handleExportCSV = () => {
     exportToCSV(
@@ -1492,6 +1840,14 @@ export default function App() {
       if (singlePrintRecord?.id === target.id) {
         setSinglePrintRecord(null);
       }
+      const deletedYear = inferAnoExercicio(target, fallbackYear);
+      setExtraYearsCache((prev) => {
+        if (!prev[deletedYear]) return prev;
+        return {
+          ...prev,
+          [deletedYear]: prev[deletedYear].filter((n) => n.id !== target.id),
+        };
+      });
       setDeletingRecord(null);
       addToast(
         'warning',
@@ -1555,7 +1911,29 @@ export default function App() {
     const fallbackYear = selYear === 'TODOS' ? curYear : selYear;
     const prevYear = inferAnoExercicio(updated, fallbackYear);
     try {
-      await saveNotificationToFirestore(activeUid, updated, true, fallbackYear, prevYear);
+      const saved = await saveNotificationToFirestore(
+        activeUid,
+        updated,
+        true,
+        fallbackYear,
+        prevYear
+      );
+      if (updated._hydrated !== false) {
+        hydratedByIdRef.current.set(saved.id, saved);
+      } else {
+        hydratedByIdRef.current.delete(saved.id);
+      }
+      setGlobalSearchResults((prev) =>
+        prev ? prev.map((n) => (n.id === saved.id ? saved : n)) : prev
+      );
+      const savedYear = saved.anoExercicio || prevYear;
+      setExtraYearsCache((prev) => {
+        if (!prev[savedYear]) return prev;
+        return {
+          ...prev,
+          [savedYear]: prev[savedYear].map((n) => (n.id === saved.id ? saved : n)),
+        };
+      });
       addToast(
         'success',
         'Processo atualizado no Firestore!',
@@ -1576,11 +1954,29 @@ export default function App() {
 
   // ── Receptor DGST em segundo plano (Tampermonkey -> SSE / Fila) ───────────
   const ackDgstQueueIds = useCallback(async (ids: string[]) => {
-    await Promise.all(
-      ids.map((id) =>
-        fetch(`/api/dgst/ack/${encodeURIComponent(id)}`, { method: 'POST' }).catch(() => {})
-      )
-    );
+    const cleanIds = ids.filter(Boolean);
+    if (cleanIds.length === 0) return;
+    if (cleanIds.length === 1) {
+      await fetch(`/api/dgst/ack/${encodeURIComponent(cleanIds[0])}`, { method: 'POST' }).catch(
+        () => {}
+      );
+      return;
+    }
+    const res = await fetch('/api/dgst/ack-batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: cleanIds }),
+    }).catch(() => null);
+    if (!res || !res.ok) {
+      for (let i = 0; i < cleanIds.length; i += 20) {
+        const chunk = cleanIds.slice(i, i + 20);
+        await Promise.all(
+          chunk.map((id) =>
+            fetch(`/api/dgst/ack/${encodeURIComponent(id)}`, { method: 'POST' }).catch(() => {})
+          )
+        );
+      }
+    }
   }, []);
 
   const processIncomingDgstItem = useCallback(
@@ -1638,12 +2034,23 @@ export default function App() {
             : 'Sem número');
 
         if (match) {
-          const { updated, changes } = mergeDgstIntoNotification(match, parsed);
+          const hydratedMatch =
+            match._hydrated === false ? await ensureHydrated(match).catch(() => match) : match;
+          const { updated, changes } = mergeDgstIntoNotification(hydratedMatch, parsed);
           const fallbackYear = parsed.ano || (selYear === 'TODOS' ? curYear : selYear);
           const targetYear = inferAnoExercicio(updated, fallbackYear);
-          const prevYear = inferAnoExercicio(match, targetYear);
+          const prevYear = inferAnoExercicio(hydratedMatch, targetYear);
 
-          await saveNotificationToFirestore(activeUid, updated, true, targetYear, prevYear);
+          const saved = await saveNotificationToFirestore(
+            activeUid,
+            updated,
+            true,
+            targetYear,
+            prevYear
+          );
+          if (saved._hydrated !== false) {
+            hydratedByIdRef.current.set(saved.id, saved);
+          }
           await ackDgstQueueIds([item.id]);
 
           const blocoLabel = parsed.blocosDetectados.map(getDgstBlockLabel).join(' + ');
@@ -1728,20 +2135,41 @@ export default function App() {
         addToast('warning', 'Falha ao processar envio do DGST', msg);
       }
     },
-    [ackDgstQueueIds, addToast]
+    [ackDgstQueueIds, addToast, ensureHydrated]
   );
 
   useEffect(() => {
     if (!canAccessDatabase || !effectiveUid || !hasInitialNotificationsLoaded) return;
 
     let cancelled = false;
+    const intakeBuffer: DgstIngestQueueItem[] = [];
+    let activeWorkers = 0;
+    const MAX_DGST_CONCURRENCY = 5;
+
+    const pumpIntakeQueue = () => {
+      while (!cancelled && activeWorkers < MAX_DGST_CONCURRENCY && intakeBuffer.length > 0) {
+        const nextItem = intakeBuffer.shift();
+        if (!nextItem) break;
+        activeWorkers++;
+        void processIncomingDgstItem(nextItem).finally(() => {
+          activeWorkers--;
+          pumpIntakeQueue();
+        });
+      }
+    };
+
+    const enqueueIntakeItem = (item: DgstIngestQueueItem) => {
+      if (cancelled || !item?.id) return;
+      intakeBuffer.push(item);
+      pumpIntakeQueue();
+    };
 
     fetch('/api/dgst/pending')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (cancelled || !data || !Array.isArray(data.items)) return;
         for (const item of data.items as DgstIngestQueueItem[]) {
-          void processIncomingDgstItem(item);
+          enqueueIntakeItem(item);
         }
       })
       .catch(() => {
@@ -1758,7 +2186,7 @@ export default function App() {
       if (cancelled) return;
       try {
         const item = JSON.parse(ev.data) as DgstIngestQueueItem;
-        void processIncomingDgstItem(item);
+        enqueueIntakeItem(item);
       } catch {
         // ignora payload inválido
       }
@@ -1785,80 +2213,98 @@ export default function App() {
       group: PendingNewDgstGroup,
       overrides: { tipoProcesso: string; localizacao: string }
     ) => {
-      if (!canAccessDatabase || !effectiveUid) return;
-      const fallbackYear = selectedYear === 'TODOS' ? currentYear : selectedYear;
-      const draft = buildNewNotificationFromDgst(group.parsed, effectiveUid, fallbackYear);
-      const nextDet = {
-        ...(draft.detalhesSST || {}),
-        localizacao: overrides.localizacao || draft.detalhesSST?.localizacao || 'PROTOCOLO',
-      };
-      const nextTipo =
-        overrides.tipoProcesso || draft.tipoProcesso || 'CERTIFICADO DE APROVAÇÃO';
-      const prazoCalc = calcularPrazoProcesso({
-        dataEntrada: draft.dataEntrada,
-        tipoProcesso: nextTipo,
-        status: draft.status,
-        detalhesSST: nextDet,
-      });
-
-      const finalRecord: BuildingNotification = {
-        ...draft,
-        tipoProcesso: nextTipo,
-        detalhesSST: nextDet,
-        dataValidade:
-          prazoCalc.dataLimiteBR && prazoCalc.dataLimiteBR !== '-'
-            ? prazoCalc.dataLimiteBR
-            : draft.dataValidade,
-        dataTramite:
-          prazoCalc.dataLimiteBR && prazoCalc.dataLimiteBR !== '-'
-            ? prazoCalc.dataLimiteBR
-            : draft.dataTramite,
-      };
-
-      const targetYear = inferAnoExercicio(finalRecord, fallbackYear);
-      const saved = await saveNotificationToFirestore(
-        effectiveUid,
-        finalRecord,
-        false,
-        targetYear
-      );
-      await ackDgstQueueIds(group.queueIds);
-      setPendingDgstGroups((prev) => prev.filter((g) => g.groupKey !== group.groupKey));
-
-      const procLabel = formatProcessoNumeroAno(saved.processo ?? saved.numero, {
-        ano: saved.anoExercicio,
-        dataRef: saved.dataEntrada || saved.dataExpedicao,
-      });
-
-      setDgstActivityLogs((prev) =>
-        [
-          {
-            id: `dgst-new-${Date.now()}`,
-            timestamp: new Date().toLocaleTimeString('pt-BR', {
-              hour: '2-digit',
-              minute: '2-digit',
-            }),
-            action: 'created' as const,
-            processoLabel: procLabel,
-            targetId: saved.id,
-            targetYear,
-            blocoLabel: group.parsed.blocosDetectados.map(getDgstBlockLabel).join(' + '),
-            requerente: saved.requerente || saved.edificacao || '-',
-            changes: [`Cadastrado em ${targetYear}`, nextTipo, nextDet.localizacao || 'PROTOCOLO'],
-          },
-          ...prev,
-        ].slice(0, 60)
-      );
-
-      if (selectedYear !== 'TODOS' && targetYear !== selectedYear) {
-        setSelectedYear(targetYear);
+      if (!canAccessDatabase || !effectiveUid) {
+        return {
+          ok: false,
+          createdCount: 0,
+          failedCount: 1,
+          title: 'Banco de dados indisponível',
+          detail: 'Aguarde a conexão com o Firestore antes de cadastrar.',
+        };
       }
+      try {
+        const fallbackYear = selectedYear === 'TODOS' ? currentYear : selectedYear;
+        const draft = buildNewNotificationFromDgst(group.parsed, effectiveUid, fallbackYear);
+        const nextDet = {
+          ...(draft.detalhesSST || {}),
+          localizacao: overrides.localizacao || draft.detalhesSST?.localizacao || 'PROTOCOLO',
+        };
+        const nextTipo =
+          overrides.tipoProcesso || draft.tipoProcesso || 'CERTIFICADO DE APROVAÇÃO';
+        const prazoCalc = calcularPrazoProcesso({
+          dataEntrada: draft.dataEntrada,
+          tipoProcesso: nextTipo,
+          status: draft.status,
+          detalhesSST: nextDet,
+        });
 
-      addToast(
-        'success',
-        `Processo ${procLabel} cadastrado!`,
-        `${saved.requerente || saved.edificacao} salvo no Firestore (${targetYear}).`
-      );
+        const finalRecord: BuildingNotification = {
+          ...draft,
+          tipoProcesso: nextTipo,
+          detalhesSST: nextDet,
+          dataValidade:
+            prazoCalc.dataLimiteBR && prazoCalc.dataLimiteBR !== '-'
+              ? prazoCalc.dataLimiteBR
+              : draft.dataValidade,
+          dataTramite:
+            prazoCalc.dataLimiteBR && prazoCalc.dataLimiteBR !== '-'
+              ? prazoCalc.dataLimiteBR
+              : draft.dataTramite,
+        };
+
+        const targetYear = inferAnoExercicio(finalRecord, fallbackYear);
+        const saved = await saveNotificationToFirestore(
+          effectiveUid,
+          finalRecord,
+          false,
+          targetYear,
+          undefined,
+          (existingDoc) => mergeDgstIntoNotification(existingDoc, group.parsed).updated
+        );
+        await ackDgstQueueIds(group.queueIds);
+        setPendingDgstGroups((prev) => prev.filter((g) => g.groupKey !== group.groupKey));
+
+        const procLabel = formatProcessoNumeroAno(saved.processo ?? saved.numero, {
+          ano: saved.anoExercicio,
+          dataRef: saved.dataEntrada || saved.dataExpedicao,
+        });
+
+        setDgstActivityLogs((prev) =>
+          [
+            {
+              id: `dgst-new-${Date.now()}`,
+              timestamp: new Date().toLocaleTimeString('pt-BR', {
+                hour: '2-digit',
+                minute: '2-digit',
+              }),
+              action: 'created' as const,
+              processoLabel: procLabel,
+              targetId: saved.id,
+              targetYear,
+              blocoLabel: group.parsed.blocosDetectados.map(getDgstBlockLabel).join(' + '),
+              requerente: saved.requerente || saved.edificacao || '-',
+              changes: [`Cadastrado em ${targetYear}`, nextTipo, nextDet.localizacao || 'PROTOCOLO'],
+            },
+            ...prev,
+          ].slice(0, 60)
+        );
+
+        if (selectedYear !== 'TODOS' && targetYear !== selectedYear) {
+          setSelectedYear(targetYear);
+        }
+
+        const title = `Pronto! Processo ${procLabel} cadastrado!`;
+        const detail = `${saved.requerente || saved.edificacao} salvo no Firestore (${targetYear}).`;
+        addToast('success', title, detail);
+        return { ok: true, createdCount: 1, failedCount: 0, title, detail };
+      } catch (err) {
+        console.error('Erro ao cadastrar processo DGST:', err);
+        const detail =
+          err instanceof Error ? err.message : 'Não foi possível salvar no Firestore.';
+        const title = 'Erro ao cadastrar processo';
+        addToast('warning', title, detail);
+        return { ok: false, createdCount: 0, failedCount: 1, title, detail };
+      }
     },
     [ackDgstQueueIds, addToast, canAccessDatabase, currentYear, effectiveUid, selectedYear]
   );
@@ -1868,12 +2314,32 @@ export default function App() {
       items: Array<{
         group: PendingNewDgstGroup;
         overrides: { tipoProcesso: string; localizacao: string };
-      }>
+      }>,
+      onProgress?: (progress: {
+        done: number;
+        total: number;
+        created: number;
+        failed: number;
+      }) => void
     ) => {
-      if (!canAccessDatabase || !effectiveUid || items.length === 0) return;
+      if (!canAccessDatabase || !effectiveUid || items.length === 0) {
+        return {
+          ok: false,
+          createdCount: 0,
+          failedCount: items.length,
+          title: 'Nada para cadastrar',
+          detail: 'Nenhum processo selecionado ou banco indisponível.',
+        };
+      }
       if (items.length === 1) {
-        await handleConfirmCreateNewFromDgst(items[0].group, items[0].overrides);
-        return;
+        const res = await handleConfirmCreateNewFromDgst(items[0].group, items[0].overrides);
+        onProgress?.({
+          done: 1,
+          total: 1,
+          created: res.createdCount,
+          failed: res.failedCount,
+        });
+        return res;
       }
 
       const fallbackYear = selectedYear === 'TODOS' ? currentYear : selectedYear;
@@ -1882,73 +2348,94 @@ export default function App() {
       const newLogs: DgstActivityLogItem[] = [];
       const yearsSet = new Set<string>();
       let failedCount = 0;
+      let doneCount = 0;
+      let nextIndex = 0;
+      const CONCURRENCY = 5;
 
-      for (let idx = 0; idx < items.length; idx++) {
-        const { group, overrides } = items[idx];
-        try {
-          const draft = buildNewNotificationFromDgst(group.parsed, effectiveUid, fallbackYear);
-          const nextDet = {
-            ...(draft.detalhesSST || {}),
-            localizacao: overrides.localizacao || draft.detalhesSST?.localizacao || 'PROTOCOLO',
-          };
-          const nextTipo =
-            overrides.tipoProcesso || draft.tipoProcesso || 'CERTIFICADO DE APROVAÇÃO';
-          const prazoCalc = calcularPrazoProcesso({
-            dataEntrada: draft.dataEntrada,
-            tipoProcesso: nextTipo,
-            status: draft.status,
-            detalhesSST: nextDet,
-          });
+      const worker = async () => {
+        while (true) {
+          const idx = nextIndex++;
+          if (idx >= items.length) break;
+          const { group, overrides } = items[idx];
+          try {
+            const draft = buildNewNotificationFromDgst(group.parsed, effectiveUid, fallbackYear);
+            const nextDet = {
+              ...(draft.detalhesSST || {}),
+              localizacao: overrides.localizacao || draft.detalhesSST?.localizacao || 'PROTOCOLO',
+            };
+            const nextTipo =
+              overrides.tipoProcesso || draft.tipoProcesso || 'CERTIFICADO DE APROVAÇÃO';
+            const prazoCalc = calcularPrazoProcesso({
+              dataEntrada: draft.dataEntrada,
+              tipoProcesso: nextTipo,
+              status: draft.status,
+              detalhesSST: nextDet,
+            });
 
-          const finalRecord: BuildingNotification = {
-            ...draft,
-            tipoProcesso: nextTipo,
-            detalhesSST: nextDet,
-            dataValidade:
-              prazoCalc.dataLimiteBR && prazoCalc.dataLimiteBR !== '-'
-                ? prazoCalc.dataLimiteBR
-                : draft.dataValidade,
-            dataTramite:
-              prazoCalc.dataLimiteBR && prazoCalc.dataLimiteBR !== '-'
-                ? prazoCalc.dataLimiteBR
-                : draft.dataTramite,
-          };
+            const finalRecord: BuildingNotification = {
+              ...draft,
+              tipoProcesso: nextTipo,
+              detalhesSST: nextDet,
+              dataValidade:
+                prazoCalc.dataLimiteBR && prazoCalc.dataLimiteBR !== '-'
+                  ? prazoCalc.dataLimiteBR
+                  : draft.dataValidade,
+              dataTramite:
+                prazoCalc.dataLimiteBR && prazoCalc.dataLimiteBR !== '-'
+                  ? prazoCalc.dataLimiteBR
+                  : draft.dataTramite,
+            };
 
-          const targetYear = inferAnoExercicio(finalRecord, fallbackYear);
-          const saved = await saveNotificationToFirestore(
-            effectiveUid,
-            finalRecord,
-            false,
-            targetYear
-          );
-          confirmedGroupKeys.add(group.groupKey);
-          ackIds.push(...group.queueIds);
-          yearsSet.add(targetYear);
+            const targetYear = inferAnoExercicio(finalRecord, fallbackYear);
+            const saved = await saveNotificationToFirestore(
+              effectiveUid,
+              finalRecord,
+              false,
+              targetYear,
+              undefined,
+              (existingDoc) => mergeDgstIntoNotification(existingDoc, group.parsed).updated
+            );
+            confirmedGroupKeys.add(group.groupKey);
+            ackIds.push(...group.queueIds);
+            yearsSet.add(targetYear);
 
-          const procLabel = formatProcessoNumeroAno(saved.processo ?? saved.numero, {
-            ano: saved.anoExercicio,
-            dataRef: saved.dataEntrada || saved.dataExpedicao,
-          });
+            const procLabel = formatProcessoNumeroAno(saved.processo ?? saved.numero, {
+              ano: saved.anoExercicio,
+              dataRef: saved.dataEntrada || saved.dataExpedicao,
+            });
 
-          newLogs.push({
-            id: `dgst-new-${Date.now()}-${idx}`,
-            timestamp: new Date().toLocaleTimeString('pt-BR', {
-              hour: '2-digit',
-              minute: '2-digit',
-            }),
-            action: 'created' as const,
-            processoLabel: procLabel,
-            targetId: saved.id,
-            targetYear,
-            blocoLabel: group.parsed.blocosDetectados.map(getDgstBlockLabel).join(' + '),
-            requerente: saved.requerente || saved.edificacao || '-',
-            changes: [`Cadastrado em ${targetYear}`, nextTipo, nextDet.localizacao || 'PROTOCOLO'],
-          });
-        } catch (err) {
-          console.error('Erro ao cadastrar processo DGST em lote:', err);
-          failedCount++;
+            newLogs.push({
+              id: `dgst-new-${Date.now()}-${idx}`,
+              timestamp: new Date().toLocaleTimeString('pt-BR', {
+                hour: '2-digit',
+                minute: '2-digit',
+              }),
+              action: 'created' as const,
+              processoLabel: procLabel,
+              targetId: saved.id,
+              targetYear,
+              blocoLabel: group.parsed.blocosDetectados.map(getDgstBlockLabel).join(' + '),
+              requerente: saved.requerente || saved.edificacao || '-',
+              changes: [`Cadastrado em ${targetYear}`, nextTipo, nextDet.localizacao || 'PROTOCOLO'],
+            });
+          } catch (err) {
+            console.error('Erro ao cadastrar processo DGST em lote:', err);
+            failedCount++;
+          } finally {
+            doneCount++;
+            onProgress?.({
+              done: doneCount,
+              total: items.length,
+              created: confirmedGroupKeys.size,
+              failed: failedCount,
+            });
+          }
         }
-      }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, items.length) }, () => worker())
+      );
 
       if (ackIds.length > 0) {
         await ackDgstQueueIds(ackIds);
@@ -1968,20 +2455,31 @@ export default function App() {
       }
 
       if (confirmedGroupKeys.size > 0) {
-        addToast(
-          failedCount > 0 ? 'warning' : 'success',
-          `${confirmedGroupKeys.size} processo(s) cadastrado(s)!`,
+        const title = `Pronto! ${confirmedGroupKeys.size} processo(s) cadastrado(s)!`;
+        const detail =
           failedCount > 0
             ? `${failedCount} item(ns) falhou(aram) e permanece(m) na lista.`
-            : 'Todos os processos selecionados foram salvos no Firestore.'
-        );
-      } else if (failedCount > 0) {
-        addToast(
-          'warning',
-          'Erro ao cadastrar em lote',
-          'Não foi possível salvar os processos selecionados.'
-        );
+            : 'Todos os processos selecionados foram salvos no Firestore.';
+        addToast(failedCount > 0 ? 'warning' : 'success', title, detail);
+        return {
+          ok: true,
+          createdCount: confirmedGroupKeys.size,
+          failedCount,
+          title,
+          detail,
+        };
       }
+
+      const errTitle = 'Erro ao cadastrar em lote';
+      const errDetail = 'Não foi possível salvar os processos selecionados.';
+      addToast('warning', errTitle, errDetail);
+      return {
+        ok: false,
+        createdCount: 0,
+        failedCount,
+        title: errTitle,
+        detail: errDetail,
+      };
     },
     [
       ackDgstQueueIds,
@@ -1997,12 +2495,23 @@ export default function App() {
   const handleLinkPendingToExisting = useCallback(
     async (group: PendingNewDgstGroup, target: BuildingNotification) => {
       if (!canAccessDatabase || !effectiveUid) return;
-      const { updated, changes } = mergeDgstIntoNotification(target, group.parsed);
+      const hydratedTarget =
+        target._hydrated === false ? await ensureHydrated(target).catch(() => target) : target;
+      const { updated, changes } = mergeDgstIntoNotification(hydratedTarget, group.parsed);
       const fallbackYear = selectedYear === 'TODOS' ? currentYear : selectedYear;
       const targetYear = inferAnoExercicio(updated, fallbackYear);
-      const prevYear = inferAnoExercicio(target, targetYear);
+      const prevYear = inferAnoExercicio(hydratedTarget, targetYear);
 
-      await saveNotificationToFirestore(effectiveUid, updated, true, targetYear, prevYear);
+      const saved = await saveNotificationToFirestore(
+        effectiveUid,
+        updated,
+        true,
+        targetYear,
+        prevYear
+      );
+      if (saved._hydrated !== false) {
+        hydratedByIdRef.current.set(saved.id, saved);
+      }
       await ackDgstQueueIds(group.queueIds);
       setPendingDgstGroups((prev) => prev.filter((g) => g.groupKey !== group.groupKey));
 
@@ -2037,7 +2546,15 @@ export default function App() {
         changes.slice(0, 3).join(' · ') || 'Processo atualizado com sucesso.'
       );
     },
-    [ackDgstQueueIds, addToast, canAccessDatabase, currentYear, effectiveUid, selectedYear]
+    [
+      ackDgstQueueIds,
+      addToast,
+      canAccessDatabase,
+      currentYear,
+      effectiveUid,
+      ensureHydrated,
+      selectedYear,
+    ]
   );
 
   const handleDismissPendingDgst = useCallback(
@@ -2139,20 +2656,25 @@ export default function App() {
     setIsForcingServerRead(true);
     setSyncFallbackNote(null);
     try {
+      hydratedByIdRef.current.clear();
       const discovered = await fetchYearBucketsOnce(effectiveUid, true);
       setRemoteYears(discovered);
 
       const targetYears =
         selectedYear === 'TODOS'
-          ? Array.from(new Set([...discovered, '2024', '2025', '2026', '2027', currentYear])).filter(
-              (y) => /^\d{4}$/.test(y)
-            )
+          ? Array.from(
+              new Set(
+                discovered.length > 0
+                  ? [...discovered, currentYear]
+                  : ['2026', '2027', currentYear]
+              )
+            ).filter((y) => /^\d{4}$/.test(y))
           : [selectedYear];
 
       const perYear = await Promise.all(
         targetYears.map((yr) => fetchNotificationsForYearOnce(effectiveUid, yr, true))
       );
-      const merged = perYear.flat();
+      const merged = applyHydrationCache(perYear.flat());
       setNotifications(merged);
       setIsSyncing(false);
 
@@ -2177,7 +2699,15 @@ export default function App() {
     } finally {
       setIsForcingServerRead(false);
     }
-  }, [canAccessDatabase, effectiveUid, isForcingServerRead, selectedYear, currentYear, addToast]);
+  }, [
+    canAccessDatabase,
+    effectiveUid,
+    isForcingServerRead,
+    selectedYear,
+    currentYear,
+    applyHydrationCache,
+    addToast,
+  ]);
 
   const handleRunDiagnostic = useCallback(async () => {
     if (!canAccessDatabase || !effectiveUid || isRunningDiagnostic) return;
@@ -2204,168 +2734,12 @@ export default function App() {
     if (isExportingBackup || !canAccessDatabase || !effectiveUid) return;
     setIsExportingBackup(true);
     try {
-      const {
-        getDocs,
-        getDocsFromServer,
-        getDoc,
-        getDocFromServer,
-        doc,
-        collection,
-        query,
-        where,
-      } = await import('firebase/firestore');
-      const { db } = await import('./firebase');
-      const uid = effectiveUid;
-
-      const safeGetDocs = async (
-        q: Query<DocumentData, DocumentData>
-      ): Promise<QuerySnapshot<DocumentData, DocumentData>> => {
-        try {
-          return await getDocsFromServer(q);
-        } catch {
-          return await getDocs(q);
-        }
-      };
-
-      let workspaceProfile: Record<string, unknown> | null = null;
-      try {
-        const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
-        const wsSnap = await getDocFromServer(wsRef).catch(() => getDoc(wsRef));
-        if (wsSnap.exists()) {
-          workspaceProfile = { id: wsSnap.id, ...wsSnap.data() };
-        }
-      } catch {
-        // segue sem perfil de workspace se indisponível
-      }
-
-      let userProfile: Record<string, unknown> | null = null;
-      if (user && user.uid === uid) {
-        try {
-          const userRef = doc(db, 'users', uid);
-          const userSnap = await getDocFromServer(userRef).catch(() => getDoc(userRef));
-          if (userSnap.exists()) {
-            userProfile = { id: userSnap.id, ...userSnap.data() };
-          }
-        } catch {
-          // segue sem perfil se indisponível
-        }
-      }
-
-      let allYears: string[] = [];
-      let allNotifications: BuildingNotification[] = notifications;
-      try {
-        const yearsSnap = await safeGetDocs(
-          query(collection(db, 'workspaces', WORKSPACE_ID, 'years'), where('scope', '==', WORKSPACE_ID))
-        );
-        allYears = yearsSnap.docs
-          .map((d) => String(d.data()?.year || d.id))
-          .filter((y) => /^\d{4}$/.test(y))
-          .sort();
-
-        const yearsToScan = Array.from(
-          new Set([...allYears, '2024', '2025', '2026', '2027', currentYear])
-        )
-          .filter((y) => /^\d{4}$/.test(y))
-          .sort();
-
-        const perYear = await Promise.all(
-          yearsToScan.map(async (yearId) => {
-            const snap = await safeGetDocs(
-              query(
-                collection(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications'),
-                where('scope', '==', WORKSPACE_ID)
-              )
-            );
-            return snap.docs.map(
-              (d) => ({ id: d.id, anoExercicio: yearId, ...d.data() } as BuildingNotification)
-            );
-          })
-        );
-        allNotifications = perYear.flat();
-        const yearsWithDocs = Array.from(
-          new Set([
-            ...allYears,
-            ...allNotifications
-              .map((n) => String(n.anoExercicio || ''))
-              .filter((y) => /^\d{4}$/.test(y)),
-          ])
-        ).sort();
-        allYears = yearsWithDocs;
-      } catch {
-        // usa o que tem em memória se falhar
-      }
-
-      let allFiscalizacoes = fiscalizacoes;
-      try {
-        const snap = await safeGetDocs(
-          query(
-            collection(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes'),
-            where('scope', '==', WORKSPACE_ID)
-          )
-        );
-        allFiscalizacoes = snap.docs.map((d) => ({ id: d.id, ...d.data() } as FiscalizacaoRecord));
-      } catch {
-        // usa o que tem em memória
-      }
-
-      let allTextTemplates = textTemplates;
-      try {
-        const snap = await safeGetDocs(
-          query(
-            collection(db, 'workspaces', WORKSPACE_ID, 'textTemplates'),
-            where('scope', '==', WORKSPACE_ID)
-          )
-        );
-        allTextTemplates = snap.docs.map((d) => ({ id: d.id, ...d.data() } as ProcessTextTemplate));
-      } catch {
-        // usa o que tem em memória
-      }
-
-      let allMinutas = minutasAndamento;
-      try {
-        const snap = await safeGetDocs(
-          query(collection(db, 'minutasAndamento'), where('scope', '==', WORKSPACE_ID))
-        );
-        allMinutas = snap.docs.map((d) => ({ id: d.id, ...d.data() } as MinutaAndamentoItem));
-      } catch {
-        // usa o que tem em memória
-      }
-
-      let allMinutasVistoria = minutasVistoria;
-      try {
-        const snap = await safeGetDocs(
-          query(collection(db, 'minutasVistoria'), where('scope', '==', WORKSPACE_ID))
-        );
-        allMinutasVistoria = snap.docs.map((d) => ({ id: d.id, ...d.data() } as MinutaVistoriaItem));
-      } catch {
-        // usa o que tem em memória
-      }
-
-      const backup = {
-        exportadoEm: new Date().toISOString(),
-        versao: '2.0',
-        workspaceId: WORKSPACE_ID,
-        databaseId: firebaseConfig.firestoreDatabaseId,
+      const backup = await buildFullBackupPayloadV1AndV2({
+        uid: effectiveUid,
+        email: user?.email || sessionDisplayLabel || '',
         projectId: firebaseConfig.projectId,
-        uid,
-        email: user?.email ?? null,
-        years: allYears,
-        workspaceProfile,
-        userProfile,
-        totais: {
-          years: allYears.length,
-          notifications: allNotifications.length,
-          fiscalizacoes: allFiscalizacoes.length,
-          textTemplates: allTextTemplates.length,
-          minutasAndamento: allMinutas.length,
-          minutasVistoria: allMinutasVistoria.length,
-        },
-        notifications: allNotifications,
-        fiscalizacoes: allFiscalizacoes,
-        textTemplates: allTextTemplates,
-        minutasAndamento: allMinutas,
-        minutasVistoria: allMinutasVistoria,
-      };
+        databaseId: firebaseConfig.firestoreDatabaseId,
+      });
 
       const json = JSON.stringify(backup, null, 2);
       const blob = new Blob([json], { type: 'application/json' });
@@ -2379,10 +2753,14 @@ export default function App() {
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
 
+      const v1Total = Object.values(backup.processosV1LegadoPorAno).reduce(
+        (acc, list) => acc + list.length,
+        0
+      );
       addToast(
         'success',
-        'Backup completo exportado',
-        `${backup.totais.notifications} processos (${allYears.length} anos) · ${backup.totais.fiscalizacoes} fiscalizações · ${backup.totais.textTemplates} modelos · ${backup.totais.minutasAndamento} minutas`
+        'Backup completo V2 + Legado exportado',
+        `${backup.processosV2.length} processos V2 · ${v1Total} processos V1 · ${backup.fiscalizacoes.length} fiscalizações · ${backup.modelosV2.length} modelos V2 · ${backup.minutasV2.length} minutas V2`
       );
     } catch (err: any) {
       addToast('warning', 'Erro ao exportar', err?.message ?? 'Falha desconhecida.');
@@ -2394,12 +2772,7 @@ export default function App() {
     canAccessDatabase,
     effectiveUid,
     user,
-    currentYear,
-    notifications,
-    fiscalizacoes,
-    textTemplates,
-    minutasAndamento,
-    minutasVistoria,
+    sessionDisplayLabel,
     addToast,
   ]);
 
@@ -2457,6 +2830,7 @@ export default function App() {
             isSyncing ||
             isFiscalizacoesLoading ||
             isTextTemplatesLoading ||
+            isFunesbomTemplatesLoading ||
             isMinutasLoading ||
             isMinutasVistoriaLoading
           }
@@ -2468,6 +2842,8 @@ export default function App() {
           }}
           onExportBackup={handleExportBackup}
           isExportingBackup={isExportingBackup}
+          annualKPIs={annualKPIs}
+          onOpenMigrationModal={() => setIsMigrationModalOpen(true)}
         />
       </div>
 
@@ -2537,6 +2913,21 @@ export default function App() {
             >
               <FileText className="w-4 h-4" />
               <span>Modelos de Textos</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setHasActivatedFunesbomTab(true);
+                setActiveView('funesbom');
+              }}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeView === 'funesbom'
+                  ? 'bg-slate-900 text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              }`}
+            >
+              <Landmark className="w-4 h-4" />
+              <span>FUNESBOM</span>
             </button>
             <button
               type="button"
@@ -2862,12 +3253,22 @@ export default function App() {
               onExportCSV={handleExportCSV}
               totalFilteredCount={filteredNotifications.length}
               locationOptions={availableLocations}
+              onGlobalSearch={handleGlobalSearch}
+              isGlobalSearching={isGlobalSearching}
+              globalSearchActive={globalSearchResults !== null}
+              onClearGlobalSearch={handleClearGlobalSearch}
+              globalSearchNotice={globalSearchNotice}
             />
 
             {/* Data Table with Expandable Rows */}
             <NotificationTable
               notifications={filteredNotifications}
               allNotifications={notifications}
+              allYearsNotifications={allYearsNotifications}
+              isLoadingAllYears={isLoadingAllYears}
+              hasLoadedAllYears={hasLoadedAllYears}
+              selectedYear={selectedYear}
+              onEnsureAllYearsLoaded={() => void loadAllYearsForComparison(false)}
               onEdit={handleEdit}
               onDelete={handleRequestDelete}
               onAddQuickNote={handleAddQuickNote}
@@ -2878,6 +3279,10 @@ export default function App() {
               onEnsureProcessVisible={handleEnsureProcessVisible}
               onOpenImportModal={handleOpenImportModal}
               onOpenNewRecordModal={handleOpenNewRecordModal}
+              hydratingIds={hydratingIds}
+              onHydrateNotification={(rec) => {
+                void ensureHydrated(rec);
+              }}
             />
           </>
         ) : activeView === 'relatorios' ? (
@@ -2969,6 +3374,10 @@ export default function App() {
               <Suspense fallback={LazySectionFallback}>
                 <StatisticalReportDashboard
                   notifications={notifications}
+                  allYearsNotifications={allYearsNotifications}
+                  isLoadingAllYears={isLoadingAllYears}
+                  onEnsureAllYearsLoaded={() => void loadAllYearsForComparison(false)}
+                  onRefreshAllYears={() => void loadAllYearsForComparison(true)}
                   selectedYear={selectedYear}
                   availableYears={availableYears}
                   onEditRecord={handleEdit}
@@ -3016,6 +3425,31 @@ export default function App() {
                 if (!canAccessDatabase || !effectiveUid) return;
                 try {
                   await deleteTextTemplateFromFirestore(effectiveUid, tplId);
+                } catch (err) {
+                  setFatalError(err instanceof Error ? err : new Error(String(err)));
+                }
+              }}
+              onNotify={addToast}
+            />
+          </Suspense>
+        ) : activeView === 'funesbom' ? (
+          <Suspense fallback={LazySectionFallback}>
+            <FunesbomWorkspace
+              customTemplates={funesbomTemplates}
+              isLoading={isFunesbomTemplatesLoading}
+              notifications={notifications}
+              onSaveTemplate={async (tpl) => {
+                if (!canAccessDatabase || !effectiveUid) return;
+                try {
+                  await saveFunesbomTemplateToFirestore(effectiveUid, tpl);
+                } catch (err) {
+                  setFatalError(err instanceof Error ? err : new Error(String(err)));
+                }
+              }}
+              onDeleteTemplate={async (tplId) => {
+                if (!canAccessDatabase || !effectiveUid) return;
+                try {
+                  await deleteFunesbomTemplateFromFirestore(effectiveUid, tplId);
                 } catch (err) {
                   setFatalError(err instanceof Error ? err : new Error(String(err)));
                 }
@@ -3074,8 +3508,7 @@ export default function App() {
                         (n.processo || '').toLowerCase() === processNumero.toLowerCase())
                   );
                 if (byNum) {
-                  setEditingRecord(byNum);
-                  setIsRecordModalOpen(true);
+                  handleEdit(byNum);
                 } else {
                   addToast(
                     'info',
@@ -3085,14 +3518,18 @@ export default function App() {
                 }
               }}
               onPushBilheteToProcess={async (targetProc, textoBilhete, actorName) => {
+                const hydratedProc =
+                  targetProc._hydrated === false
+                    ? await ensureHydrated(targetProc).catch(() => targetProc)
+                    : targetProc;
                 const todayBR = new Date().toLocaleDateString('pt-BR');
                 const nowTimeBR = new Date().toLocaleTimeString('pt-BR', {
                   hour: '2-digit',
                   minute: '2-digit',
                 });
                 const nowISO = new Date().toISOString();
-                const existingBilhetes = Array.isArray(targetProc.detalhesSST?.listaBilhetes)
-                  ? targetProc.detalhesSST.listaBilhetes
+                const existingBilhetes = Array.isArray(hydratedProc.detalhesSST?.listaBilhetes)
+                  ? hydratedProc.detalhesSST.listaBilhetes
                   : [];
                 const nextOrdem = existingBilhetes.length + 1;
                 const novoBilhete = {
@@ -3113,10 +3550,10 @@ export default function App() {
                 };
 
                 const updatedProc: BuildingNotification = {
-                  ...targetProc,
+                  ...hydratedProc,
                   detalhesSST: {
-                    ...(targetProc.detalhesSST || {}),
-                    dataBilhete: targetProc.detalhesSST?.dataBilhete || todayBR,
+                    ...(hydratedProc.detalhesSST || {}),
+                    dataBilhete: hydratedProc.detalhesSST?.dataBilhete || todayBR,
                     ultimoBilhete: todayBR,
                     listaBilhetes: [...existingBilhetes, novoBilhete],
                   },
@@ -3128,7 +3565,7 @@ export default function App() {
                       acao: 'Bilhete via Minuta de Andamento',
                       detalhes: textoBilhete.slice(0, 1000),
                     },
-                    ...(targetProc.historico || []),
+                    ...(hydratedProc.historico || []),
                   ].slice(0, 150),
                   atualizadoEm: nowISO,
                 };
@@ -3189,8 +3626,7 @@ export default function App() {
                         (n.processo || '').toLowerCase() === processNumero.toLowerCase())
                   );
                 if (byNum) {
-                  setEditingRecord(byNum);
-                  setIsRecordModalOpen(true);
+                  handleEdit(byNum);
                 } else {
                   addToast(
                     'info',
@@ -3499,6 +3935,21 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Assistente de Migração & Reestruturação Firestore V2 */}
+      {isMigrationModalOpen && (
+        <Suspense fallback={null}>
+          <MigrationAssistantModal
+            isOpen={isMigrationModalOpen}
+            onClose={() => setIsMigrationModalOpen(false)}
+            uid={effectiveUid}
+            onExportBackup={handleExportBackup}
+            isExportingBackup={isExportingBackup}
+            onDualReadToggled={() => setDualReadVersion((v) => v + 1)}
+            onNotify={addToast}
+          />
+        </Suspense>
       )}
 
       {/* Toast Alert Feedback */}

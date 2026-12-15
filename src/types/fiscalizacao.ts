@@ -32,15 +32,19 @@ export interface FiscalizacaoRecord {
   id: string;
   scope?: string;
   ownerUid?: string;
+  schemaVersion?: number;
   codigo: number;
   edificacao: string;
   documentoCpfCnpj: string;
+  cpfCnpjLimpo?: string;
   enderecoCompleto: string;
   municipio: string;
   processoVinculado: string;
   status: FiscalizacaoStatus;
   dataExpedicao: string;
+  dataExpedicaoISO?: string;
   dataValidade: string;
+  dataValidadeISO?: string;
   anoExpedicao: string;
   rgFiscal: string;
   fiscalResponsavel: string;
@@ -50,6 +54,7 @@ export interface FiscalizacaoRecord {
   historicoTexto: string;
   redacao: string;
   observacoes: string;
+  tokensBusca?: string[];
   criadoEm: string;
   atualizadoEm: string;
 }

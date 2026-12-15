@@ -331,6 +331,9 @@ export const RecordModal: React.FC<RecordModalProps> = ({
   }
   const init = initialStateRef.current;
   const didMountSyncRef = useRef(false);
+  const lastSyncedRecordKeyRef = useRef<string | null>(
+    isOpen ? (editingRecord?.id || 'NEW') : null
+  );
 
   // Form State (já inicializado na primeira renderização para abertura instantânea)
   const [numero, setNumero] = useState<number>(init.numero);
@@ -584,10 +587,16 @@ export const RecordModal: React.FC<RecordModalProps> = ({
   };
 
   useEffect(() => {
+    const recordKey = isOpen ? (editingRecord?.id || 'NEW') : null;
     if (!didMountSyncRef.current) {
       didMountSyncRef.current = true;
+      lastSyncedRecordKeyRef.current = recordKey;
       return;
     }
+    if (recordKey === lastSyncedRecordKeyRef.current) {
+      return;
+    }
+    lastSyncedRecordKeyRef.current = recordKey;
     if (editingRecord) {
       setNumero(editingRecord.numero);
       const rawProcVal =
@@ -1210,6 +1219,19 @@ export const RecordModal: React.FC<RecordModalProps> = ({
         : editingRecord?.anoExercicio,
       ownerUid: editingRecord?.ownerUid,
       detalhesSST: nextDetalhesSST,
+      ...(editingRecord?.dadosDgst ? { dadosDgst: editingRecord.dadosDgst } : {}),
+      ...(editingRecord?.dgstResumo ? { dgstResumo: editingRecord.dgstResumo } : {}),
+      ...(editingRecord
+        ? {
+            temDossieDgst: editingRecord.temDossieDgst,
+            totalHistorico:
+              editingRecord._hydrated === false
+                ? (editingRecord.totalHistorico ?? 0) + 1
+                : undefined,
+            _hydrated: editingRecord._hydrated,
+            _sourceVersion: editingRecord._sourceVersion,
+          }
+        : { _hydrated: true }),
     };
 
     onSave(updatedRecord, isEditing);

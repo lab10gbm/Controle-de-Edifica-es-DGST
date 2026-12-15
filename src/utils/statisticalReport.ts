@@ -734,3 +734,283 @@ export function exportFiscalizacaoStatisticalCSV(
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
+
+// ============================================================================
+// COMPARATIVO ANUAL (2023, 2024, 2025, 2026...)
+// ============================================================================
+
+export function buildAnnualStatisticalMatrix(
+  notifications: BuildingNotification[],
+  years: number[],
+  dateBasis: ReportDateBasis,
+  options?: {
+    includeHidden?: boolean;
+    obmFilter?: string;
+    monthsFilter?: number[];
+  }
+): StatisticalMatrixResult {
+  const includeHidden = options?.includeHidden ?? false;
+  const obmFilter = (options?.obmFilter || '').trim();
+  const monthsSet =
+    options?.monthsFilter && options.monthsFilter.length > 0
+      ? new Set(options.monthsFilter)
+      : null;
+
+  const sortedYears = [...years].sort((a, b) => a - b);
+
+  const matrix: Record<ReportCategory, Record<number, number>> = {
+    'CERTIFICADO DE APROVAÇÃO': {},
+    'LAUDO DE EXIGÊNCIAS': {},
+    'DESPACHO INDEFERIDO': {},
+    'AUTORIZAÇÕES': {},
+    OUTROS: {},
+  };
+
+  const totalsByYear: Record<number, number> = {};
+  for (const yr of sortedYears) {
+    totalsByYear[yr] = 0;
+    for (const cat of REPORT_CATEGORIES) {
+      matrix[cat][yr] = 0;
+    }
+  }
+
+  const matchedRecords: BuildingNotification[] = [];
+  const recordsByCell: Record<string, BuildingNotification[]> = {};
+  const fallbackYear = sortedYears[sortedYears.length - 1] || new Date().getFullYear();
+
+  const pushCell = (key: string, item: BuildingNotification) => {
+    if (!recordsByCell[key]) recordsByCell[key] = [];
+    recordsByCell[key].push(item);
+  };
+
+  const yearsSet = new Set(sortedYears);
+
+  for (const item of notifications) {
+    if (!includeHidden && item.oculto) continue;
+    if (obmFilter && item.obm !== obmFilter && item.origem !== obmFilter) continue;
+
+    const my = extractMonthYear(item, dateBasis, fallbackYear);
+    if (!my) continue;
+    if (!yearsSet.has(my.year)) continue;
+    if (monthsSet && !monthsSet.has(my.month)) continue;
+
+    const category = classifyProcessCategory(item);
+    matrix[category][my.year] = (matrix[category][my.year] || 0) + 1;
+    totalsByYear[my.year] = (totalsByYear[my.year] || 0) + 1;
+    matchedRecords.push(item);
+
+    pushCell(`${category}::${my.year}`, item);
+    pushCell(`${category}::TOTAL`, item);
+    pushCell(`TOTAL::${my.year}`, item);
+    pushCell('TOTAL::TOTAL', item);
+  }
+
+  let grandTotal = 0;
+  const rows = REPORT_CATEGORIES.map((category) => {
+    const byMonth = matrix[category];
+    const total = sortedYears.reduce((acc, yr) => acc + (byMonth[yr] || 0), 0);
+    grandTotal += total;
+    return {
+      category,
+      byMonth,
+      total,
+    };
+  });
+
+  return {
+    months: sortedYears,
+    rows,
+    totalsByMonth: totalsByYear,
+    grandTotal,
+    matchedRecords,
+    recordsByCell,
+  };
+}
+
+export function buildFiscalizacaoAnnualStatisticalMatrix(
+  records: FiscalizacaoRecord[],
+  years: number[],
+  dateBasis: FiscalizacaoDateBasis,
+  options?: {
+    municipioFilter?: string;
+    orgaoFilter?: string;
+    monthsFilter?: number[];
+  }
+): FiscalizacaoStatisticalMatrixResult {
+  const municipioFilter = (options?.municipioFilter || '').trim().toLowerCase();
+  const orgaoFilter = (options?.orgaoFilter || '').trim().toLowerCase();
+  const monthsSet =
+    options?.monthsFilter && options.monthsFilter.length > 0
+      ? new Set(options.monthsFilter)
+      : null;
+
+  const sortedYears = [...years].sort((a, b) => a - b);
+  const yearsSet = new Set(sortedYears);
+
+  const matrix: Record<FiscalizacaoReportCategory, Record<number, number>> = {
+    NOTIFICAÇÃO: {},
+    '1º AUTO DE INFRAÇÃO': {},
+    '2º AUTO DE INFRAÇÃO': {},
+    'INTERDIÇÃO / TAC': {},
+    'ENCERRADO / CANCELADO': {},
+  };
+
+  const totalsByYear: Record<number, number> = {};
+  for (const yr of sortedYears) {
+    totalsByYear[yr] = 0;
+    for (const cat of FISCALIZACAO_REPORT_CATEGORIES) {
+      matrix[cat][yr] = 0;
+    }
+  }
+
+  const matchedRecordIds = new Set<string>();
+  const matchedRecords: FiscalizacaoRecord[] = [];
+  const recordsByCell: Record<string, FiscalizacaoRecord[]> = {};
+  const cellSeen = new Set<string>();
+
+  const pushCellUnique = (key: string, rec: FiscalizacaoRecord) => {
+    const dedupe = `${key}::${rec.id}`;
+    if (cellSeen.has(dedupe)) return;
+    cellSeen.add(dedupe);
+    if (!recordsByCell[key]) recordsByCell[key] = [];
+    recordsByCell[key].push(rec);
+  };
+
+  const registerOccurrence = (
+    category: FiscalizacaoReportCategory,
+    year: number,
+    rec: FiscalizacaoRecord
+  ) => {
+    matrix[category][year] = (matrix[category][year] || 0) + 1;
+    totalsByYear[year] = (totalsByYear[year] || 0) + 1;
+
+    if (!matchedRecordIds.has(rec.id)) {
+      matchedRecordIds.add(rec.id);
+      matchedRecords.push(rec);
+    }
+
+    pushCellUnique(`${category}::${year}`, rec);
+    pushCellUnique(`${category}::TOTAL`, rec);
+    pushCellUnique(`TOTAL::${year}`, rec);
+    pushCellUnique('TOTAL::TOTAL', rec);
+  };
+
+  for (const rec of records) {
+    if (municipioFilter && (rec.municipio || 'Não Informado').toLowerCase() !== municipioFilter) {
+      continue;
+    }
+    if (orgaoFilter && (rec.orgaoPrincipal || '').toLowerCase() !== orgaoFilter) {
+      continue;
+    }
+
+    if (dateBasis === 'expedicao') {
+      const my = extractFiscalizacaoStatusMonthYear(rec);
+      if (!my || !yearsSet.has(my.year)) continue;
+      if (monthsSet && !monthsSet.has(my.month)) continue;
+      const category = classifyFiscalizacaoStatus(rec.status);
+      registerOccurrence(category, my.year, rec);
+    } else {
+      const atos = rec.historicoAtos || [];
+      if (atos.length === 0) {
+        const my = extractFiscalizacaoStatusMonthYear(rec);
+        if (my && yearsSet.has(my.year) && (!monthsSet || monthsSet.has(my.month))) {
+          registerOccurrence(classifyFiscalizacaoStatus(rec.status), my.year, rec);
+        }
+        continue;
+      }
+
+      let maxAtoSortKey = '';
+      let hasClosedAto = false;
+      const seenAtosInRecord = new Set<string>();
+
+      for (const ato of atos) {
+        const parsed = parseBrOrIsoFullDate(ato.data);
+        const category = classifyFiscalizacaoAto(ato.tipoAto, rec.status);
+        if (category === 'ENCERRADO / CANCELADO') {
+          hasClosedAto = true;
+        }
+        if (!parsed) continue;
+        if (parsed.sortKey > maxAtoSortKey) {
+          maxAtoSortKey = parsed.sortKey;
+        }
+        if (!yearsSet.has(parsed.year)) continue;
+        if (monthsSet && !monthsSet.has(parsed.month)) continue;
+
+        const atoNumNorm = (ato.numeroAto || '').trim().toUpperCase();
+        const dedupeKey = `${parsed.sortKey}::${category}::${atoNumNorm}`;
+        if (seenAtosInRecord.has(dedupeKey)) continue;
+        seenAtosInRecord.add(dedupeKey);
+
+        registerOccurrence(category, parsed.year, rec);
+      }
+
+      if ((rec.status === 'Encerrado' || rec.status === 'Cancelado') && !hasClosedAto) {
+        const expParsed = parseBrOrIsoFullDate(rec.dataExpedicao);
+        if (
+          expParsed &&
+          (!maxAtoSortKey || expParsed.sortKey > maxAtoSortKey) &&
+          yearsSet.has(expParsed.year) &&
+          (!monthsSet || monthsSet.has(expParsed.month))
+        ) {
+          registerOccurrence('ENCERRADO / CANCELADO', expParsed.year, rec);
+        }
+      }
+    }
+  }
+
+  let grandTotal = 0;
+  const rows = FISCALIZACAO_REPORT_CATEGORIES.map((category) => {
+    const byMonth = matrix[category];
+    const total = sortedYears.reduce((acc, yr) => acc + (byMonth[yr] || 0), 0);
+    grandTotal += total;
+    return {
+      category,
+      byMonth,
+      total,
+    };
+  });
+
+  return {
+    months: sortedYears,
+    rows,
+    totalsByMonth: totalsByYear,
+    grandTotal,
+    matchedRecords,
+    recordsByCell,
+  };
+}
+
+export function exportAnnualStatisticalMatrixCSV(
+  matrix: GenericStatisticalMatrixResult<unknown, string>,
+  rowColumnLabel: string,
+  periodSubtitle: string,
+  filenamePrefix: string
+) {
+  const headers = [rowColumnLabel, ...matrix.months.map((yr) => String(yr)), 'TOTAL'];
+  const csvRows = [
+    headers.join(';'),
+    ...matrix.rows.map((r) =>
+      [`"${r.category}"`, ...matrix.months.map((yr) => r.byMonth[yr] || 0), r.total].join(';')
+    ),
+    ['"TOTAL"', ...matrix.months.map((yr) => matrix.totalsByMonth[yr] || 0), matrix.grandTotal].join(
+      ';'
+    ),
+  ];
+
+  const bom = '\uFEFF';
+  const blob = new Blob([bom + csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const slug = periodSubtitle
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-');
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', `${filenamePrefix}-comparativo-anual-${slug}.csv`);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+

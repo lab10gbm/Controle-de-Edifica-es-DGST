@@ -22,6 +22,8 @@ export interface StatisticalReportLabels {
   categories?: readonly string[];
   emptyMessage?: string;
   filePrefix?: string;
+  periodSubtitle?: string;
+  columnLabelFormatter?: (col: number) => string;
 }
 
 interface GenerateStatisticalPdfParams {
@@ -129,6 +131,11 @@ export async function generateStatisticalPdfReport({
   const emptyMessage =
     labels?.emptyMessage || 'Sem registros encontrados para o período selecionado.';
   const filePrefix = labels?.filePrefix || 'quadro-grafico';
+  const periodSubtitle = (
+    labels?.periodSubtitle || `${officialTitle.toUpperCase()} / ${reportYear}`
+  ).toUpperCase();
+  const formatColLabel =
+    labels?.columnLabelFormatter || ((col: number) => MONTH_ABBR[col] || String(col));
 
   const opts: PrintStudioOptions = {
     order: options?.order ?? 'table-first',
@@ -218,7 +225,7 @@ export async function generateStatisticalPdfReport({
 
       doc.setFontSize(8.5);
       doc.setTextColor(51, 65, 85);
-      doc.text(`${officialTitle.toUpperCase()} / ${reportYear}`, centerX, innerY + 37.5, {
+      doc.text(periodSubtitle, centerX, innerY + 37.5, {
         align: 'center',
       });
       innerY += 41.5;
@@ -231,7 +238,7 @@ export async function generateStatisticalPdfReport({
       });
       doc.setFontSize(8.5);
       doc.setTextColor(51, 65, 85);
-      doc.text(`${officialTitle.toUpperCase()} / ${reportYear}`, centerX, innerY + 12, {
+      doc.text(periodSubtitle, centerX, innerY + 12, {
         align: 'center',
       });
       innerY += 16.5;
@@ -260,7 +267,7 @@ export async function generateStatisticalPdfReport({
     let colX = tableX + colProcW;
     doc.line(colX, curY, colX, curY + headerH);
     for (const m of matrix.months) {
-      doc.text(MONTH_ABBR[m] || '', colX + colMonthW / 2, curY + 5.6, { align: 'center' });
+      doc.text(formatColLabel(m), colX + colMonthW / 2, curY + 5.6, { align: 'center' });
       colX += colMonthW;
       doc.line(colX, curY, colX, curY + headerH);
     }
@@ -365,7 +372,7 @@ export async function generateStatisticalPdfReport({
 
     doc.setFontSize(9.5);
     doc.setTextColor(51, 65, 85);
-    doc.text(`${officialTitle.toUpperCase()} / ${reportYear}`, centerX, startY + 12.5, {
+    doc.text(periodSubtitle, centerX, startY + 12.5, {
       align: 'center',
     });
 
@@ -387,7 +394,7 @@ export async function generateStatisticalPdfReport({
       const g = parseInt(hexColor.slice(3, 5), 16);
       const b = parseInt(hexColor.slice(5, 7), 16);
 
-      const abbr = MONTH_ABBR[m] || '';
+      const abbr = formatColLabel(m);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8);
       const textW = doc.getTextWidth(abbr);

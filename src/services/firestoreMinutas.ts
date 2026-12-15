@@ -3,6 +3,8 @@ import {
   deleteDoc,
   doc,
   getDocFromServer,
+  getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -17,7 +19,14 @@ import {
   MinutaAndamentoItem,
   MinutaStatusExecucao,
 } from '../types/minuta';
-import { BravoUserClaims, ensureUserProfile, sanitizeDocId } from './firestoreNotifications';
+import { isDualReadEnabled } from '../utils/v2Mapping';
+import {
+  BravoUserClaims,
+  ensureUserProfile,
+  ensureWorkspaceRoot,
+  sanitizeDocId,
+  WORKSPACE_ID,
+} from './firestoreNotifications';
 
 const VALID_ACOES: MinutaAcaoTipo[] = ['BILHETE', 'OK', 'VERIFIQUE'];
 const VALID_STATUS: MinutaStatusExecucao[] = ['PENDENTE', 'PRONTO'];
@@ -30,7 +39,8 @@ function clampStr(val: unknown, maxLen: number): string {
 
 function fromFirestoreMinutaDoc(
   data: Record<string, any>,
-  docId: string
+  docId: string,
+  sourceVersion: 1 | 2
 ): MinutaAndamentoItem {
   const tipoAcao = VALID_ACOES.includes(data.tipoAcao)
     ? (data.tipoAcao as MinutaAcaoTipo)
@@ -43,6 +53,7 @@ function fromFirestoreMinutaDoc(
     id: docId,
     scope: 'sst_10gbm',
     ownerUid: String(data.ownerUid || ''),
+    tipoMinuta: 'ANDAMENTO',
     autorNome: String(data.autorNome || 'Diretor de Análise'),
     processoId: String(data.processoId || ''),
     processoNumero: String(data.processoNumero || ''),
@@ -57,9 +68,32 @@ function fromFirestoreMinutaDoc(
     observacaoEquipe: String(data.observacaoEquipe || ''),
     arquivado: Boolean(data.arquivado),
     ordem: typeof data.ordem === 'number' && Number.isFinite(data.ordem) ? data.ordem : 0,
+    schemaVersion: sourceVersion,
+    _sourceVersion: sourceVersion,
     criadoEm: String(data.criadoEm || new Date().toISOString()),
     atualizadoEm: String(data.atualizadoEm || new Date().toISOString()),
   };
+}
+
+function sortMinutas(items: MinutaAndamentoItem[]): MinutaAndamentoItem[] {
+  return [...items].sort((a, b) => {
+    if (a.arquivado !== b.arquivado) return a.arquivado ? 1 : -1;
+    if (a.statusExecucao !== b.statusExecucao) {
+      return a.statusExecucao === 'PENDENTE' ? -1 : 1;
+    }
+    if (b.ordem !== a.ordem) return b.ordem - a.ordem;
+    return b.criadoEm.localeCompare(a.criadoEm);
+  });
+}
+
+function mergeMinutasPreferV2(
+  v2Items: MinutaAndamentoItem[],
+  v1Items: MinutaAndamentoItem[]
+): MinutaAndamentoItem[] {
+  const map = new Map<string, MinutaAndamentoItem>();
+  for (const item of v1Items) map.set(item.id, item);
+  for (const item of v2Items) map.set(item.id, item);
+  return sortMinutas(Array.from(map.values()));
 }
 
 export async function checkIsDiretorAnalise(
@@ -87,27 +121,35 @@ export function subscribeToMinutasAndamento(
   onData: (items: MinutaAndamentoItem[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const path = 'minutasAndamento';
-  const q = query(collection(db, 'minutasAndamento'), where('scope', '==', 'sst_10gbm'));
+  const v2Path = `workspaces/${WORKSPACE_ID}/minutas`;
+  const v2Query = query(
+    collection(db, 'workspaces', WORKSPACE_ID, 'minutas'),
+    where('scope', '==', WORKSPACE_ID),
+    where('tipoMinuta', '==', 'ANDAMENTO'),
+    limit(500)
+  );
 
-  return onSnapshot(
-    q,
+  let v2Items: MinutaAndamentoItem[] = [];
+  let v1Items: MinutaAndamentoItem[] = [];
+  let v2Ready = false;
+  const dualRead = isDualReadEnabled();
+  let v1Ready = !dualRead;
+
+  const emit = () => {
+    if (!v2Ready && !v1Ready) return;
+    onData(mergeMinutasPreferV2(v2Items, v1Items));
+  };
+
+  const unsubV2 = onSnapshot(
+    v2Query,
     (snapshot) => {
-      const items = snapshot.docs
-        .map((d) => fromFirestoreMinutaDoc(d.data(), d.id))
-        .sort((a, b) => {
-          if (a.arquivado !== b.arquivado) return a.arquivado ? 1 : -1;
-          if (a.statusExecucao !== b.statusExecucao) {
-            return a.statusExecucao === 'PENDENTE' ? -1 : 1;
-          }
-          if (b.ordem !== a.ordem) return b.ordem - a.ordem;
-          return b.criadoEm.localeCompare(a.criadoEm);
-        });
-      onData(items);
+      v2Items = snapshot.docs.map((d) => fromFirestoreMinutaDoc(d.data(), d.id, 2));
+      v2Ready = true;
+      emit();
     },
     (error) => {
       try {
-        handleFirestoreError(error, OperationType.LIST, path);
+        handleFirestoreError(error, OperationType.LIST, v2Path);
       } catch (wrapped) {
         if (onError) {
           onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
@@ -117,6 +159,55 @@ export function subscribeToMinutasAndamento(
       }
     }
   );
+
+  let unsubV1: Unsubscribe | undefined;
+  if (dualRead) {
+    const v1Query = query(
+      collection(db, 'minutasAndamento'),
+      where('scope', '==', WORKSPACE_ID),
+      limit(500)
+    );
+    unsubV1 = onSnapshot(
+      v1Query,
+      (snapshot) => {
+        v1Items = snapshot.docs.map((d) => fromFirestoreMinutaDoc(d.data(), d.id, 1));
+        v1Ready = true;
+        emit();
+      },
+      () => {
+        v1Ready = true;
+        emit();
+      }
+    );
+  }
+
+  return () => {
+    unsubV2();
+    unsubV1?.();
+  };
+}
+
+export async function fetchAllMinutasAndamentoV1AndV2(): Promise<{
+  v2: MinutaAndamentoItem[];
+  v1: MinutaAndamentoItem[];
+}> {
+  const [v2Snap, v1Snap] = await Promise.all([
+    getDocs(
+      query(
+        collection(db, 'workspaces', WORKSPACE_ID, 'minutas'),
+        where('scope', '==', WORKSPACE_ID),
+        where('tipoMinuta', '==', 'ANDAMENTO')
+      )
+    ),
+    getDocs(
+      query(collection(db, 'minutasAndamento'), where('scope', '==', WORKSPACE_ID))
+    ).catch(() => null),
+  ]);
+
+  return {
+    v2: v2Snap.docs.map((d) => fromFirestoreMinutaDoc(d.data(), d.id, 2)),
+    v1: v1Snap ? v1Snap.docs.map((d) => fromFirestoreMinutaDoc(d.data(), d.id, 1)) : [],
+  };
 }
 
 export interface CreateMinutaInput {
@@ -134,8 +225,8 @@ export async function createMinutaAndamento(
   input: CreateMinutaInput
 ): Promise<MinutaAndamentoItem> {
   const safeId = sanitizeDocId(`minuta-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
-  const path = `minutasAndamento/${safeId}`;
-  const targetRef = doc(db, 'minutasAndamento', safeId);
+  const path = `workspaces/${WORKSPACE_ID}/minutas/${safeId}`;
+  const targetRef = doc(db, 'workspaces', WORKSPACE_ID, 'minutas', safeId);
   const nowISO = new Date().toISOString();
 
   const processoNumero = clampStr(input.processoNumero.trim(), 64);
@@ -158,6 +249,7 @@ export async function createMinutaAndamento(
     id: safeId,
     scope: 'sst_10gbm',
     ownerUid: uid,
+    tipoMinuta: 'ANDAMENTO',
     autorNome: clampStr(autorNome.trim() || 'Diretor de Análise', 160),
     processoId: clampStr((input.processoId || '').trim(), 128),
     processoNumero,
@@ -172,6 +264,7 @@ export async function createMinutaAndamento(
     observacaoEquipe: '',
     arquivado: false,
     ordem,
+    schemaVersion: 2,
     criadoEm: nowISO,
     atualizadoEm: nowISO,
   };
@@ -180,15 +273,90 @@ export async function createMinutaAndamento(
     if (auth.currentUser && auth.currentUser.uid === uid) {
       await ensureUserProfile(auth.currentUser);
     }
+    await ensureWorkspaceRoot();
 
+    const { _sourceVersion: _ignored, ...payload } = record;
     await setDoc(targetRef, {
-      ...record,
+      ...payload,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    return record;
+    return { ...record, _sourceVersion: 2 };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+async function ensurePromotedV2AndUpdate(
+  item: MinutaAndamentoItem,
+  updateFields: Record<string, unknown>
+): Promise<void> {
+  const safeId = sanitizeDocId(item.id);
+  const v2Ref = doc(db, 'workspaces', WORKSPACE_ID, 'minutas', safeId);
+  const path = `workspaces/${WORKSPACE_ID}/minutas/${safeId}`;
+
+  if (item._sourceVersion === 2) {
+    try {
+      await updateDoc(v2Ref, {
+        ...updateFields,
+        schemaVersion: 2,
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code !== 'not-found') throw err;
+    }
+  }
+
+  await ensureWorkspaceRoot();
+  const basePayload = {
+    id: safeId,
+    scope: WORKSPACE_ID,
+    ownerUid: clampStr(item.ownerUid || 'sst_10gbm_direto', 128),
+    tipoMinuta: 'ANDAMENTO',
+    autorNome: clampStr(item.autorNome || 'Diretor de Análise', 160),
+    processoId: clampStr(item.processoId || '', 128),
+    processoNumero: clampStr(item.processoNumero || 'S/N', 64),
+    anoExercicio: clampStr(item.anoExercicio || '', 4),
+    edificacao: clampStr(item.edificacao || '', 300),
+    tipoAcao: VALID_ACOES.includes(item.tipoAcao) ? item.tipoAcao : 'BILHETE',
+    instrucao: clampStr(item.instrucao || '', 4000),
+    statusExecucao: VALID_STATUS.includes(item.statusExecucao) ? item.statusExecucao : 'PENDENTE',
+    concluidoPor: clampStr(item.concluidoPor || '', 160),
+    concluidoPorUid: clampStr(item.concluidoPorUid || '', 128),
+    concluidoEm: clampStr(item.concluidoEm || '', 64),
+    observacaoEquipe: clampStr(item.observacaoEquipe || '', 1000),
+    arquivado: Boolean(item.arquivado),
+    ordem: Math.min(1000000, Math.max(0, Number(item.ordem) || 0)),
+    schemaVersion: 2,
+    criadoEm: clampStr(item.criadoEm || new Date().toISOString(), 64),
+    atualizadoEm: clampStr(item.atualizadoEm || new Date().toISOString(), 64),
+    ...updateFields,
+  };
+
+  try {
+    await setDoc(v2Ref, {
+      ...basePayload,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (createErr) {
+    const code = (createErr as { code?: string })?.code;
+    const msg = createErr instanceof Error ? createErr.message : String(createErr);
+    if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+      try {
+        await updateDoc(v2Ref, {
+          ...updateFields,
+          schemaVersion: 2,
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      } catch {
+        handleFirestoreError(createErr, OperationType.WRITE, path);
+      }
+    }
+    handleFirestoreError(createErr, OperationType.WRITE, path);
   }
 }
 
@@ -209,8 +377,7 @@ export async function updateMinutaDiretriz(
   >
 ): Promise<void> {
   const safeId = sanitizeDocId(item.id);
-  const path = `minutasAndamento/${safeId}`;
-  const targetRef = doc(db, 'minutasAndamento', safeId);
+  const path = `workspaces/${WORKSPACE_ID}/minutas/${safeId}`;
   const nowISO = new Date().toISOString();
 
   const nextProcessoNumero = clampStr(
@@ -229,7 +396,7 @@ export async function updateMinutaDiretriz(
   );
 
   try {
-    await updateDoc(targetRef, {
+    await ensurePromotedV2AndUpdate(item, {
       processoId: clampStr(
         (patch.processoId !== undefined ? patch.processoId : item.processoId).trim(),
         128
@@ -251,7 +418,6 @@ export async function updateMinutaDiretriz(
         1000
       ),
       atualizadoEm: nowISO,
-      updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -268,8 +434,7 @@ export async function updateMinutaExecucaoEquipe(
   }
 ): Promise<void> {
   const safeId = sanitizeDocId(item.id);
-  const path = `minutasAndamento/${safeId}`;
-  const targetRef = doc(db, 'minutasAndamento', safeId);
+  const path = `workspaces/${WORKSPACE_ID}/minutas/${safeId}`;
   const nowISO = new Date().toISOString();
 
   const isPronto = params.statusExecucao === 'PRONTO';
@@ -279,14 +444,13 @@ export async function updateMinutaExecucaoEquipe(
   );
 
   try {
-    await updateDoc(targetRef, {
+    await ensurePromotedV2AndUpdate(item, {
       statusExecucao: isPronto ? 'PRONTO' : 'PENDENTE',
       concluidoPor: isPronto ? clampStr(params.actorName.trim() || 'Equipe SST', 160) : '',
       concluidoPorUid: isPronto ? clampStr(params.actorUid, 128) : '',
       concluidoEm: isPronto ? nowISO : '',
       observacaoEquipe: nextObservacao,
       atualizadoEm: nowISO,
-      updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -300,26 +464,30 @@ export async function archiveCompletedMinutas(items: MinutaAndamentoItem[]): Pro
   const nowISO = new Date().toISOString();
   try {
     await Promise.all(
-      targets.map((item) => {
-        const safeId = sanitizeDocId(item.id);
-        return updateDoc(doc(db, 'minutasAndamento', safeId), {
+      targets.map((item) =>
+        ensurePromotedV2AndUpdate(item, {
           arquivado: true,
           atualizadoEm: nowISO,
-          updatedAt: serverTimestamp(),
-        });
-      })
+        })
+      )
     );
     return targets.length;
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, 'minutasAndamento');
+    handleFirestoreError(error, OperationType.UPDATE, `workspaces/${WORKSPACE_ID}/minutas`);
   }
 }
 
 export async function deleteMinutaAndamento(minutaId: string): Promise<void> {
   const safeId = sanitizeDocId(minutaId);
-  const path = `minutasAndamento/${safeId}`;
+  const path = `workspaces/${WORKSPACE_ID}/minutas/${safeId}`;
   try {
-    await deleteDoc(doc(db, 'minutasAndamento', safeId));
+    await Promise.all([
+      deleteDoc(doc(db, 'workspaces', WORKSPACE_ID, 'minutas', safeId)).catch((err) => {
+        const code = (err as { code?: string })?.code;
+        if (code !== 'not-found') throw err;
+      }),
+      deleteDoc(doc(db, 'minutasAndamento', safeId)).catch(() => undefined),
+    ]);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

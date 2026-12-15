@@ -2,6 +2,8 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -16,7 +18,13 @@ import {
   MinutaVistoriaAcaoTipo,
   MinutaVistoriaItem,
 } from '../types/minuta';
-import { ensureUserProfile, sanitizeDocId } from './firestoreNotifications';
+import { isDualReadEnabled } from '../utils/v2Mapping';
+import {
+  ensureUserProfile,
+  ensureWorkspaceRoot,
+  sanitizeDocId,
+  WORKSPACE_ID,
+} from './firestoreNotifications';
 
 const VALID_ACOES: MinutaVistoriaAcaoTipo[] = [
   'VISTORIAR',
@@ -33,7 +41,8 @@ function clampStr(val: unknown, maxLen: number): string {
 
 function fromFirestoreMinutaVistoriaDoc(
   data: Record<string, any>,
-  docId: string
+  docId: string,
+  sourceVersion: 1 | 2
 ): MinutaVistoriaItem {
   const tipoAcao = VALID_ACOES.includes(data.tipoAcao)
     ? (data.tipoAcao as MinutaVistoriaAcaoTipo)
@@ -46,6 +55,7 @@ function fromFirestoreMinutaVistoriaDoc(
     id: docId,
     scope: 'sst_10gbm',
     ownerUid: String(data.ownerUid || ''),
+    tipoMinuta: 'VISTORIA',
     autorNome: String(data.autorNome || 'Diretor de Análise'),
     processoId: String(data.processoId || ''),
     processoNumero: String(data.processoNumero || ''),
@@ -60,36 +70,67 @@ function fromFirestoreMinutaVistoriaDoc(
     observacaoEquipe: String(data.observacaoEquipe || ''),
     arquivado: Boolean(data.arquivado),
     ordem: typeof data.ordem === 'number' && Number.isFinite(data.ordem) ? data.ordem : 0,
+    schemaVersion: sourceVersion,
+    _sourceVersion: sourceVersion,
     criadoEm: String(data.criadoEm || new Date().toISOString()),
     atualizadoEm: String(data.atualizadoEm || new Date().toISOString()),
   };
+}
+
+function sortMinutasVistoria(items: MinutaVistoriaItem[]): MinutaVistoriaItem[] {
+  return [...items].sort((a, b) => {
+    if (a.arquivado !== b.arquivado) return a.arquivado ? 1 : -1;
+    if (a.statusExecucao !== b.statusExecucao) {
+      return a.statusExecucao === 'PENDENTE' ? -1 : 1;
+    }
+    if (b.ordem !== a.ordem) return b.ordem - a.ordem;
+    return b.criadoEm.localeCompare(a.criadoEm);
+  });
+}
+
+function mergeVistoriaPreferV2(
+  v2Items: MinutaVistoriaItem[],
+  v1Items: MinutaVistoriaItem[]
+): MinutaVistoriaItem[] {
+  const map = new Map<string, MinutaVistoriaItem>();
+  for (const item of v1Items) map.set(item.id, item);
+  for (const item of v2Items) map.set(item.id, item);
+  return sortMinutasVistoria(Array.from(map.values()));
 }
 
 export function subscribeToMinutasVistoria(
   onData: (items: MinutaVistoriaItem[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const path = 'minutasVistoria';
-  const q = query(collection(db, 'minutasVistoria'), where('scope', '==', 'sst_10gbm'));
+  const v2Path = `workspaces/${WORKSPACE_ID}/minutas`;
+  const v2Query = query(
+    collection(db, 'workspaces', WORKSPACE_ID, 'minutas'),
+    where('scope', '==', WORKSPACE_ID),
+    where('tipoMinuta', '==', 'VISTORIA'),
+    limit(500)
+  );
 
-  return onSnapshot(
-    q,
+  let v2Items: MinutaVistoriaItem[] = [];
+  let v1Items: MinutaVistoriaItem[] = [];
+  let v2Ready = false;
+  const dualRead = isDualReadEnabled();
+  let v1Ready = !dualRead;
+
+  const emit = () => {
+    if (!v2Ready && !v1Ready) return;
+    onData(mergeVistoriaPreferV2(v2Items, v1Items));
+  };
+
+  const unsubV2 = onSnapshot(
+    v2Query,
     (snapshot) => {
-      const items = snapshot.docs
-        .map((d) => fromFirestoreMinutaVistoriaDoc(d.data(), d.id))
-        .sort((a, b) => {
-          if (a.arquivado !== b.arquivado) return a.arquivado ? 1 : -1;
-          if (a.statusExecucao !== b.statusExecucao) {
-            return a.statusExecucao === 'PENDENTE' ? -1 : 1;
-          }
-          if (b.ordem !== a.ordem) return b.ordem - a.ordem;
-          return b.criadoEm.localeCompare(a.criadoEm);
-        });
-      onData(items);
+      v2Items = snapshot.docs.map((d) => fromFirestoreMinutaVistoriaDoc(d.data(), d.id, 2));
+      v2Ready = true;
+      emit();
     },
     (error) => {
       try {
-        handleFirestoreError(error, OperationType.LIST, path);
+        handleFirestoreError(error, OperationType.LIST, v2Path);
       } catch (wrapped) {
         if (onError) {
           onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
@@ -99,6 +140,55 @@ export function subscribeToMinutasVistoria(
       }
     }
   );
+
+  let unsubV1: Unsubscribe | undefined;
+  if (dualRead) {
+    const v1Query = query(
+      collection(db, 'minutasVistoria'),
+      where('scope', '==', WORKSPACE_ID),
+      limit(500)
+    );
+    unsubV1 = onSnapshot(
+      v1Query,
+      (snapshot) => {
+        v1Items = snapshot.docs.map((d) => fromFirestoreMinutaVistoriaDoc(d.data(), d.id, 1));
+        v1Ready = true;
+        emit();
+      },
+      () => {
+        v1Ready = true;
+        emit();
+      }
+    );
+  }
+
+  return () => {
+    unsubV2();
+    unsubV1?.();
+  };
+}
+
+export async function fetchAllMinutasVistoriaV1AndV2(): Promise<{
+  v2: MinutaVistoriaItem[];
+  v1: MinutaVistoriaItem[];
+}> {
+  const [v2Snap, v1Snap] = await Promise.all([
+    getDocs(
+      query(
+        collection(db, 'workspaces', WORKSPACE_ID, 'minutas'),
+        where('scope', '==', WORKSPACE_ID),
+        where('tipoMinuta', '==', 'VISTORIA')
+      )
+    ),
+    getDocs(
+      query(collection(db, 'minutasVistoria'), where('scope', '==', WORKSPACE_ID))
+    ).catch(() => null),
+  ]);
+
+  return {
+    v2: v2Snap.docs.map((d) => fromFirestoreMinutaVistoriaDoc(d.data(), d.id, 2)),
+    v1: v1Snap ? v1Snap.docs.map((d) => fromFirestoreMinutaVistoriaDoc(d.data(), d.id, 1)) : [],
+  };
 }
 
 export interface CreateMinutaVistoriaInput {
@@ -118,8 +208,8 @@ export async function createMinutaVistoria(
   const safeId = sanitizeDocId(
     `vistoria-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
   );
-  const path = `minutasVistoria/${safeId}`;
-  const targetRef = doc(db, 'minutasVistoria', safeId);
+  const path = `workspaces/${WORKSPACE_ID}/minutas/${safeId}`;
+  const targetRef = doc(db, 'workspaces', WORKSPACE_ID, 'minutas', safeId);
   const nowISO = new Date().toISOString();
 
   const rawProcNum = (input.processoNumero || '').trim();
@@ -139,6 +229,7 @@ export async function createMinutaVistoria(
     id: safeId,
     scope: 'sst_10gbm',
     ownerUid: uid,
+    tipoMinuta: 'VISTORIA',
     autorNome: clampStr(autorNome.trim() || 'Diretor de Análise', 160),
     processoId: clampStr((input.processoId || '').trim(), 128),
     processoNumero,
@@ -153,6 +244,7 @@ export async function createMinutaVistoria(
     observacaoEquipe: '',
     arquivado: false,
     ordem,
+    schemaVersion: 2,
     criadoEm: nowISO,
     atualizadoEm: nowISO,
   };
@@ -161,15 +253,90 @@ export async function createMinutaVistoria(
     if (auth.currentUser && auth.currentUser.uid === uid) {
       await ensureUserProfile(auth.currentUser);
     }
+    await ensureWorkspaceRoot();
 
+    const { _sourceVersion: _ignored, ...payload } = record;
     await setDoc(targetRef, {
-      ...record,
+      ...payload,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    return record;
+    return { ...record, _sourceVersion: 2 };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+async function ensurePromotedVistoriaV2AndUpdate(
+  item: MinutaVistoriaItem,
+  updateFields: Record<string, unknown>
+): Promise<void> {
+  const safeId = sanitizeDocId(item.id);
+  const v2Ref = doc(db, 'workspaces', WORKSPACE_ID, 'minutas', safeId);
+  const path = `workspaces/${WORKSPACE_ID}/minutas/${safeId}`;
+
+  if (item._sourceVersion === 2) {
+    try {
+      await updateDoc(v2Ref, {
+        ...updateFields,
+        schemaVersion: 2,
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code !== 'not-found') throw err;
+    }
+  }
+
+  await ensureWorkspaceRoot();
+  const basePayload = {
+    id: safeId,
+    scope: WORKSPACE_ID,
+    ownerUid: clampStr(item.ownerUid || 'sst_10gbm_direto', 128),
+    tipoMinuta: 'VISTORIA',
+    autorNome: clampStr(item.autorNome || 'Diretor de Análise', 160),
+    processoId: clampStr(item.processoId || '', 128),
+    processoNumero: clampStr(item.processoNumero || 'SEM PROCESSO', 64),
+    anoExercicio: clampStr(item.anoExercicio || '', 4),
+    edificacao: clampStr(item.edificacao || '', 300),
+    tipoAcao: VALID_ACOES.includes(item.tipoAcao) ? item.tipoAcao : 'NOTIFICAR',
+    instrucao: clampStr(item.instrucao || '', 4000),
+    statusExecucao: VALID_STATUS.includes(item.statusExecucao) ? item.statusExecucao : 'PENDENTE',
+    concluidoPor: clampStr(item.concluidoPor || '', 160),
+    concluidoPorUid: clampStr(item.concluidoPorUid || '', 128),
+    concluidoEm: clampStr(item.concluidoEm || '', 64),
+    observacaoEquipe: clampStr(item.observacaoEquipe || '', 1000),
+    arquivado: Boolean(item.arquivado),
+    ordem: Math.min(1000000, Math.max(0, Number(item.ordem) || 0)),
+    schemaVersion: 2,
+    criadoEm: clampStr(item.criadoEm || new Date().toISOString(), 64),
+    atualizadoEm: clampStr(item.atualizadoEm || new Date().toISOString(), 64),
+    ...updateFields,
+  };
+
+  try {
+    await setDoc(v2Ref, {
+      ...basePayload,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (createErr) {
+    const code = (createErr as { code?: string })?.code;
+    const msg = createErr instanceof Error ? createErr.message : String(createErr);
+    if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+      try {
+        await updateDoc(v2Ref, {
+          ...updateFields,
+          schemaVersion: 2,
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      } catch {
+        handleFirestoreError(createErr, OperationType.WRITE, path);
+      }
+    }
+    handleFirestoreError(createErr, OperationType.WRITE, path);
   }
 }
 
@@ -190,8 +357,7 @@ export async function updateMinutaVistoriaDiretriz(
   >
 ): Promise<void> {
   const safeId = sanitizeDocId(item.id);
-  const path = `minutasVistoria/${safeId}`;
-  const targetRef = doc(db, 'minutasVistoria', safeId);
+  const path = `workspaces/${WORKSPACE_ID}/minutas/${safeId}`;
   const nowISO = new Date().toISOString();
 
   const nextRawProcNum = (
@@ -213,7 +379,7 @@ export async function updateMinutaVistoriaDiretriz(
   );
 
   try {
-    await updateDoc(targetRef, {
+    await ensurePromotedVistoriaV2AndUpdate(item, {
       processoId: clampStr(
         (patch.processoId !== undefined ? patch.processoId : item.processoId).trim(),
         128
@@ -235,7 +401,6 @@ export async function updateMinutaVistoriaDiretriz(
         1000
       ),
       atualizadoEm: nowISO,
-      updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -252,8 +417,7 @@ export async function updateMinutaVistoriaExecucaoEquipe(
   }
 ): Promise<void> {
   const safeId = sanitizeDocId(item.id);
-  const path = `minutasVistoria/${safeId}`;
-  const targetRef = doc(db, 'minutasVistoria', safeId);
+  const path = `workspaces/${WORKSPACE_ID}/minutas/${safeId}`;
   const nowISO = new Date().toISOString();
 
   const isPronto = params.statusExecucao === 'PRONTO';
@@ -263,14 +427,13 @@ export async function updateMinutaVistoriaExecucaoEquipe(
   );
 
   try {
-    await updateDoc(targetRef, {
+    await ensurePromotedVistoriaV2AndUpdate(item, {
       statusExecucao: isPronto ? 'PRONTO' : 'PENDENTE',
       concluidoPor: isPronto ? clampStr(params.actorName.trim() || 'Equipe SST', 160) : '',
       concluidoPorUid: isPronto ? clampStr(params.actorUid, 128) : '',
       concluidoEm: isPronto ? nowISO : '',
       observacaoEquipe: nextObservacao,
       atualizadoEm: nowISO,
-      updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -286,26 +449,30 @@ export async function archiveCompletedMinutasVistoria(
   const nowISO = new Date().toISOString();
   try {
     await Promise.all(
-      targets.map((item) => {
-        const safeId = sanitizeDocId(item.id);
-        return updateDoc(doc(db, 'minutasVistoria', safeId), {
+      targets.map((item) =>
+        ensurePromotedVistoriaV2AndUpdate(item, {
           arquivado: true,
           atualizadoEm: nowISO,
-          updatedAt: serverTimestamp(),
-        });
-      })
+        })
+      )
     );
     return targets.length;
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, 'minutasVistoria');
+    handleFirestoreError(error, OperationType.UPDATE, `workspaces/${WORKSPACE_ID}/minutas`);
   }
 }
 
 export async function deleteMinutaVistoria(minutaId: string): Promise<void> {
   const safeId = sanitizeDocId(minutaId);
-  const path = `minutasVistoria/${safeId}`;
+  const path = `workspaces/${WORKSPACE_ID}/minutas/${safeId}`;
   try {
-    await deleteDoc(doc(db, 'minutasVistoria', safeId));
+    await Promise.all([
+      deleteDoc(doc(db, 'workspaces', WORKSPACE_ID, 'minutas', safeId)).catch((err) => {
+        const code = (err as { code?: string })?.code;
+        if (code !== 'not-found') throw err;
+      }),
+      deleteDoc(doc(db, 'minutasVistoria', safeId)).catch(() => undefined),
+    ]);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

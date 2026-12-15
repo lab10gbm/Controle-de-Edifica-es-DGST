@@ -15,8 +15,9 @@ import {
   FileText,
   Download,
   Loader2 as Loader2Icon,
+  Database,
 } from 'lucide-react';
-import { BuildingNotification } from '../types';
+import { BuildingNotification, ResumoAnualKPI } from '../types';
 import { FiscalizacaoRecord } from '../types/fiscalizacao';
 import {
   calcularPrazoProcesso,
@@ -39,6 +40,8 @@ interface HeaderProps {
   onGoToModels?: () => void;
   onExportBackup?: () => void;
   isExportingBackup?: boolean;
+  annualKPIs?: ResumoAnualKPI[];
+  onOpenMigrationModal?: () => void;
 }
 
 function normalizeLocHeader(loc?: string): string {
@@ -108,6 +111,8 @@ export const Header: React.FC<HeaderProps> = ({
   onGoToModels,
   onExportBackup,
   isExportingBackup = false,
+  annualKPIs,
+  onOpenMigrationModal,
 }) => {
   const [todayLabel, setTodayLabel] = useState(() => getTodayFormattedExtenso());
   const [showAllYears, setShowAllYears] = useState(false);
@@ -145,10 +150,9 @@ export const Header: React.FC<HeaderProps> = ({
     return fiscalizacoes.filter((f) => getFiscalizacaoYearHeader(f) === selectedYear);
   }, [fiscalizacoes, isAllYears, selectedYear]);
 
-  // Contagens referentes ao Ano de Exercício em vigor (ou todos quando TODOS estiver selecionado)
-  const totalProcessos = scopedNotifications.length;
-  const totalFiscalizacoes = scopedFiscalizacoes.length;
-  const total = totalProcessos + totalFiscalizacoes;
+  // Contagens referentes ao Ano de Exercício em vigor (ou consolidado via estatisticasAnuais quando TODOS)
+  const liveTotalProcessos = scopedNotifications.length;
+  const liveTotalFiscalizacoes = scopedFiscalizacoes.length;
 
   const fiscNotificacoes = scopedFiscalizacoes.filter(
     (f) => f.status === 'Notificação'
@@ -156,7 +160,7 @@ export const Header: React.FC<HeaderProps> = ({
   const procNotificacoes = scopedNotifications.filter(
     (n) => n.status === 'Notificação'
   ).length;
-  const ativas = fiscNotificacoes + procNotificacoes;
+  const liveAtivas = fiscNotificacoes + procNotificacoes;
 
   const fiscAutos1 = scopedFiscalizacoes.filter(
     (f) => f.status === '1º Auto de Infração'
@@ -167,7 +171,7 @@ export const Header: React.FC<HeaderProps> = ({
   const procAutos = scopedNotifications.filter(
     (n) => n.status === 'Auto de Infração'
   ).length;
-  const autos = fiscAutos1 + fiscAutos2 + procAutos;
+  const liveAutos = fiscAutos1 + fiscAutos2 + procAutos;
 
   let procEncerrados = 0;
   let procVencidos = 0;
@@ -201,8 +205,45 @@ export const Header: React.FC<HeaderProps> = ({
     }
   }
 
-  const vencidos = procVencidos + fiscVencidas;
-  const encerrados = procEncerrados + fiscEncerrados;
+  const liveVencidos = procVencidos + fiscVencidas;
+  const liveEncerrados = procEncerrados + fiscEncerrados;
+
+  const kpiAggregate = React.useMemo(() => {
+    if (!isAllYears || !annualKPIs || annualKPIs.length === 0) return null;
+    const sum = annualKPIs.reduce(
+      (acc, k) => ({
+        totalProcessos: acc.totalProcessos + (k.totalProcessos || 0),
+        totalFiscalizacoes: acc.totalFiscalizacoes + (k.totalFiscalizacoes || 0),
+        notificacoesAtivas: acc.notificacoesAtivas + (k.notificacoesAtivas || 0),
+        autosInfracao: acc.autosInfracao + (k.autosInfracao || 0),
+        vencidos: acc.vencidos + (k.vencidos || 0),
+        encerrados: acc.encerrados + (k.encerrados || 0),
+      }),
+      {
+        totalProcessos: 0,
+        totalFiscalizacoes: 0,
+        notificacoesAtivas: 0,
+        autosInfracao: 0,
+        vencidos: 0,
+        encerrados: 0,
+      }
+    );
+    if (sum.totalProcessos === 0 && notifications.length > 0) return null;
+    if (sum.totalProcessos < notifications.length) return null;
+    return sum;
+  }, [isAllYears, annualKPIs, notifications.length]);
+
+  const totalProcessos = kpiAggregate ? kpiAggregate.totalProcessos : liveTotalProcessos;
+  const totalFiscalizacoes =
+    kpiAggregate && kpiAggregate.totalFiscalizacoes >= liveTotalFiscalizacoes
+      ? kpiAggregate.totalFiscalizacoes
+      : liveTotalFiscalizacoes;
+  const total = totalProcessos + totalFiscalizacoes;
+
+  const ativas = kpiAggregate ? kpiAggregate.notificacoesAtivas : liveAtivas;
+  const autos = kpiAggregate ? kpiAggregate.autosInfracao : liveAutos;
+  const vencidos = kpiAggregate ? kpiAggregate.vencidos : liveVencidos;
+  const encerrados = kpiAggregate ? kpiAggregate.encerrados : liveEncerrados;
   const yearLabelContext = isAllYears ? 'Todos os anos' : `Exercício ${selectedYear}`;
 
   return (
@@ -252,6 +293,18 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <FileText className="w-3.5 h-3.5" />
               <span>Ir para Modelo</span>
+            </button>
+          )}
+
+          {onOpenMigrationModal && (
+            <button
+              type="button"
+              onClick={onOpenMigrationModal}
+              title="Gerenciar estruturação Firestore V2, backup JSON e migração gradual (2014–Hoje)"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 bg-slate-800 hover:bg-blue-700 text-slate-100 border-slate-700 hover:border-blue-600"
+            >
+              <Database className="w-3.5 h-3.5" />
+              <span>Banco V2</span>
             </button>
           )}
 

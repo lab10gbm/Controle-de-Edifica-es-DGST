@@ -1,3 +1,5 @@
+export type MinutaTipo = 'ANDAMENTO' | 'VISTORIA';
+
 export type MinutaAcaoTipo = 'BILHETE' | 'OK' | 'VERIFIQUE';
 
 export type MinutaStatusExecucao = 'PENDENTE' | 'PRONTO';
@@ -6,6 +8,7 @@ export interface MinutaAndamentoItem {
   id: string;
   scope: 'sst_10gbm';
   ownerUid: string;
+  tipoMinuta?: 'ANDAMENTO';
   autorNome: string;
   processoId: string;
   processoNumero: string;
@@ -20,6 +23,8 @@ export interface MinutaAndamentoItem {
   observacaoEquipe: string;
   arquivado: boolean;
   ordem: number;
+  schemaVersion?: number;
+  _sourceVersion?: 1 | 2;
   criadoEm: string;
   atualizadoEm: string;
 }
@@ -39,6 +44,7 @@ export interface MinutaVistoriaItem {
   id: string;
   scope: 'sst_10gbm';
   ownerUid: string;
+  tipoMinuta?: 'VISTORIA';
   autorNome: string;
   processoId: string;
   processoNumero: string;
@@ -53,9 +59,13 @@ export interface MinutaVistoriaItem {
   observacaoEquipe: string;
   arquivado: boolean;
   ordem: number;
+  schemaVersion?: number;
+  _sourceVersion?: 1 | 2;
   criadoEm: string;
   atualizadoEm: string;
 }
+
+export type MinutaUnificada = MinutaAndamentoItem | MinutaVistoriaItem;
 
 export const MINUTA_VISTORIA_ACAO_LABELS: Record<MinutaVistoriaAcaoTipo, string> = {
   NOTIFICAR: 'NOTIFICAR',

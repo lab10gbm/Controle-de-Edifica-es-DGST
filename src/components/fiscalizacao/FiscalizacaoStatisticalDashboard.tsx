@@ -1,13 +1,16 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { FiscalizacaoRecord } from '../../types/fiscalizacao';
 import {
+  buildFiscalizacaoAnnualStatisticalMatrix,
   buildFiscalizacaoStatisticalMatrix,
+  exportAnnualStatisticalMatrixCSV,
   exportFiscalizacaoStatisticalCSV,
   FISCALIZACAO_REPORT_CATEGORIES,
   FiscalizacaoDateBasis,
   formatMonthsListPT,
   MONTH_ABBR,
   MONTH_FULL_PT,
+  parseBrOrIsoFullDate,
   PERIOD_OPTIONS,
   PeriodType,
 } from '../../utils/statisticalReport';
@@ -19,6 +22,7 @@ import { StatisticalPrintModal } from '../StatisticalPrintModal';
 import { FiscalizacaoModal } from './FiscalizacaoModal';
 import {
   BarChart3,
+  CalendarDays,
   CalendarRange,
   CheckCircle2,
   Eye,
@@ -30,6 +34,7 @@ import {
   Printer,
   ShieldCheck,
   Table2,
+  TrendingUp,
   X,
 } from 'lucide-react';
 
@@ -47,6 +52,38 @@ const MONTH_SERIES_COLORS = [
   '#7D649E',
   '#3E9BA8',
   '#D98236',
+  '#0F766E',
+  '#64748B',
+];
+
+type AnnualMonthScope =
+  | 'ano_completo'
+  | 't1'
+  | 't2'
+  | 't3'
+  | 't4'
+  | 'q1'
+  | 'q2'
+  | 'q3'
+  | 's1'
+  | 's2';
+
+const ANNUAL_MONTH_SCOPES: Array<{
+  id: AnnualMonthScope;
+  label: string;
+  shortLabel: string;
+  months: number[];
+}> = [
+  { id: 'ano_completo', label: 'Ano Completo (Jan–Dez)', shortLabel: 'Jan a Dez', months: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] },
+  { id: 'q1', label: '1º Quadrimestre (Jan–Abr)', shortLabel: '1º Quadrimestre (Jan–Abr)', months: [1, 2, 3, 4] },
+  { id: 'q2', label: '2º Quadrimestre (Mai–Ago)', shortLabel: '2º Quadrimestre (Mai–Ago)', months: [5, 6, 7, 8] },
+  { id: 'q3', label: '3º Quadrimestre (Set–Dez)', shortLabel: '3º Quadrimestre (Set–Dez)', months: [9, 10, 11, 12] },
+  { id: 't1', label: '1º Trimestre (Jan–Mar)', shortLabel: '1º Trimestre (Jan–Mar)', months: [1, 2, 3] },
+  { id: 't2', label: '2º Trimestre (Abr–Jun)', shortLabel: '2º Trimestre (Abr–Jun)', months: [4, 5, 6] },
+  { id: 't3', label: '3º Trimestre (Jul–Set)', shortLabel: '3º Trimestre (Jul–Set)', months: [7, 8, 9] },
+  { id: 't4', label: '4º Trimestre (Out–Dez)', shortLabel: '4º Trimestre (Out–Dez)', months: [10, 11, 12] },
+  { id: 's1', label: '1º Semestre (Jan–Jun)', shortLabel: '1º Semestre (Jan–Jun)', months: [1, 2, 3, 4, 5, 6] },
+  { id: 's2', label: '2º Semestre (Jul–Dez)', shortLabel: '2º Semestre (Jul–Dez)', months: [7, 8, 9, 10, 11, 12] },
 ];
 
 const FISCALIZACAO_MULTILINE_LABELS: Record<string, string[]> = {
@@ -109,9 +146,20 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
 > = ({ records, isLoading, onSaveRecord, onOpenFiscalizacoesTab }) => {
   const currentYearNum = new Date().getFullYear();
 
+  const [analysisMode, setAnalysisMode] = useState<'periodo' | 'anual'>('periodo');
   const [periodType, setPeriodType] = useState<PeriodType>('quadrimestral');
   const [periodIndex, setPeriodIndex] = useState<number>(1);
   const [reportYear, setReportYear] = useState<number>(currentYearNum);
+  const [annualMonthScope, setAnnualMonthScope] = useState<AnnualMonthScope>('ano_completo');
+  const [selectedAnnualYears, setSelectedAnnualYears] = useState<number[]>([
+    2023,
+    2024,
+    2025,
+    currentYearNum,
+  ]);
+  const [hiddenAnnualYears, setHiddenAnnualYears] = useState<Set<number>>(new Set());
+  const hasAutoSyncedYearsRef = useRef<boolean>(false);
+
   const [dateBasis, setDateBasis] = useState<FiscalizacaoDateBasis>('atos');
   const [municipioFilter, setMunicipioFilter] = useState<string>('');
   const [includeTotalInChart, setIncludeTotalInChart] = useState<boolean>(true);
@@ -122,6 +170,7 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
     month: number;
     value: number;
     monthTotal: number;
+    prevYearVal?: number;
     xPct: number;
     yPct: number;
   } | null>(null);
@@ -149,6 +198,74 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
     set.add(reportYear);
     return Array.from(set).sort((a, b) => b - a);
   }, [records, currentYearNum, reportYear]);
+
+  const discoveredAnnualYears = useMemo(() => {
+    const counts = new Map<number, number>([
+      [2023, 0],
+      [2024, 0],
+      [2025, 0],
+      [2026, 0],
+    ]);
+    counts.set(currentYearNum, counts.get(currentYearNum) || 0);
+
+    for (const r of records) {
+      const yrsInRec = new Set<number>();
+      if (r.anoExpedicao && /^\d{4}$/.test(r.anoExpedicao)) {
+        yrsInRec.add(parseInt(r.anoExpedicao, 10));
+      }
+      const exp = parseBrOrIsoFullDate(r.dataExpedicao);
+      if (exp) yrsInRec.add(exp.year);
+      for (const ato of r.historicoAtos || []) {
+        const p = parseBrOrIsoFullDate(ato.data);
+        if (p) yrsInRec.add(p.year);
+      }
+      yrsInRec.forEach((y) => {
+        if (y >= 2000 && y <= 2100) {
+          counts.set(y, (counts.get(y) || 0) + 1);
+        }
+      });
+    }
+
+    return Array.from(counts.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([year, count]) => ({ year, count }));
+  }, [records, currentYearNum]);
+
+  React.useEffect(() => {
+    if (analysisMode !== 'anual') return;
+    const withData = discoveredAnnualYears.filter((d) => d.count > 0).map((d) => d.year);
+    if (withData.length > 0 && !hasAutoSyncedYearsRef.current) {
+      hasAutoSyncedYearsRef.current = true;
+      setSelectedAnnualYears((prev) => Array.from(new Set([...prev, ...withData])).sort((a, b) => a - b));
+    }
+  }, [analysisMode, discoveredAnnualYears]);
+
+  const activeAnnualYears = useMemo(() => {
+    const valid = selectedAnnualYears.filter((y) => Number.isFinite(y)).sort((a, b) => a - b);
+    return valid.length > 0 ? valid : [2023, 2024, 2025, currentYearNum].sort((a, b) => a - b);
+  }, [selectedAnnualYears, currentYearNum]);
+
+  const activeAnnualScope = useMemo(
+    () => ANNUAL_MONTH_SCOPES.find((s) => s.id === annualMonthScope) || ANNUAL_MONTH_SCOPES[0],
+    [annualMonthScope]
+  );
+
+  const toggleAnnualYearChip = (year: number) => {
+    setDrilldownCell(null);
+    setSelectedAnnualYears((prev) => {
+      if (prev.includes(year)) {
+        if (prev.length <= 1) return prev;
+        return prev.filter((y) => y !== year);
+      }
+      return [...prev, year].sort((a, b) => a - b);
+    });
+    setHiddenAnnualYears((prev) => {
+      if (!prev.has(year)) return prev;
+      const next = new Set(prev);
+      next.delete(year);
+      return next;
+    });
+  };
 
   const municipioOptions = useMemo(() => {
     const counts = new Map<string, number>();
@@ -185,7 +302,7 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
     return Math.max(...records.map((r) => r.codigo || 0)) + 1;
   }, [records]);
 
-  const matrix = useMemo(() => {
+  const monthlyMatrix = useMemo(() => {
     return buildFiscalizacaoStatisticalMatrix(
       records,
       activePeriod.months,
@@ -197,9 +314,26 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
     );
   }, [records, activePeriod.months, reportYear, dateBasis, municipioFilter]);
 
+  const annualMatrix = useMemo(() => {
+    return buildFiscalizacaoAnnualStatisticalMatrix(
+      records,
+      activeAnnualYears,
+      dateBasis,
+      {
+        municipioFilter,
+        monthsFilter:
+          activeAnnualScope.id === 'ano_completo' ? undefined : activeAnnualScope.months,
+      }
+    );
+  }, [records, activeAnnualYears, dateBasis, municipioFilter, activeAnnualScope]);
+
+  const matrix = analysisMode === 'anual' ? annualMatrix : monthlyMatrix;
+  const activeSeriesKeys = analysisMode === 'anual' ? activeAnnualYears : activePeriod.months;
+  const activeHiddenSet = analysisMode === 'anual' ? hiddenAnnualYears : hiddenMonths;
+
   const visibleMonths = useMemo(
-    () => activePeriod.months.filter((m) => !hiddenMonths.has(m)),
-    [activePeriod.months, hiddenMonths]
+    () => activeSeriesKeys.filter((m) => !activeHiddenSet.has(m)),
+    [activeSeriesKeys, activeHiddenSet]
   );
 
   const handleChangePeriodType = (nextType: PeriodType) => {
@@ -215,25 +349,32 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
     setDrilldownCell(null);
   };
 
-  const toggleMonthSeries = (month: number) => {
-    setHiddenMonths((prev) => {
+  const toggleMonthSeries = (key: number) => {
+    const setter = analysisMode === 'anual' ? setHiddenAnnualYears : setHiddenMonths;
+    setter((prev) => {
       const next = new Set(prev);
-      if (next.has(month)) {
-        next.delete(month);
-      } else if (next.size < activePeriod.months.length - 1) {
-        next.add(month);
+      if (next.has(key)) {
+        next.delete(key);
+      } else if (next.size < activeSeriesKeys.length - 1) {
+        next.add(key);
       }
       return next;
     });
   };
 
+  const formatSeriesLabel = (col: number) =>
+    analysisMode === 'anual' ? String(col) : MONTH_ABBR[col] || String(col);
+
+  const formatSeriesFullLabel = (col: number) =>
+    analysisMode === 'anual' ? `Ano ${col}` : MONTH_FULL_PT[col] || String(col);
+
   const kpis = useMemo(() => {
     const sortedCats = [...matrix.rows].sort((a, b) => b.total - a.total);
     const topCategory = sortedCats[0];
 
-    let peakMonth = activePeriod.months[0];
+    let peakMonth = activeSeriesKeys[0];
     let peakMonthCount = -1;
-    for (const m of activePeriod.months) {
+    for (const m of activeSeriesKeys) {
       const val = matrix.totalsByMonth[m] || 0;
       if (val > peakMonthCount) {
         peakMonthCount = val;
@@ -256,6 +397,28 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
         ? ((topCategory.total / matrix.grandTotal) * 100).toFixed(1).replace('.', ',')
         : '0,0';
 
+    const yearsWithValues = activeAnnualYears.filter((yr) => (annualMatrix.totalsByMonth[yr] || 0) > 0);
+    let yoyLabel = '—';
+    let yoySubtitle = 'Sem base comparativa suficiente';
+    let yoyPositive: boolean | null = null;
+    if (yearsWithValues.length >= 2) {
+      const prevYr = yearsWithValues[yearsWithValues.length - 2];
+      const currYr = yearsWithValues[yearsWithValues.length - 1];
+      const prevVal = annualMatrix.totalsByMonth[prevYr] || 0;
+      const currVal = annualMatrix.totalsByMonth[currYr] || 0;
+      if (prevVal > 0) {
+        const pct = ((currVal - prevVal) / prevVal) * 100;
+        const sign = pct > 0 ? '+' : '';
+        yoyLabel = `${sign}${pct.toFixed(1).replace('.', ',')}%`;
+        yoySubtitle = `${currYr} (${currVal}) vs ${prevYr} (${prevVal})`;
+        yoyPositive = pct >= 0;
+      }
+    }
+
+    const annualAvg = (annualMatrix.grandTotal / Math.max(1, activeAnnualYears.length))
+      .toFixed(1)
+      .replace('.', ',');
+
     return {
       topCategory,
       topCatPct,
@@ -263,8 +426,12 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
       peakMonthCount: Math.max(0, peakMonthCount),
       autosEInterdicoes,
       autosPct,
+      yoyLabel,
+      yoySubtitle,
+      yoyPositive,
+      annualAvg,
     };
-  }, [matrix, activePeriod.months]);
+  }, [matrix, activeSeriesKeys, activeAnnualYears, annualMatrix]);
 
   const chartGroups = useMemo(() => {
     const groups: Array<{
@@ -313,6 +480,23 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
   }, [drilldownCell, matrix]);
 
   const monthsSubtitle = formatMonthsListPT(activePeriod.months);
+  const annualRangeText =
+    activeAnnualYears.length > 0
+      ? `${activeAnnualYears[0]} a ${activeAnnualYears[activeAnnualYears.length - 1]}`
+      : String(reportYear);
+  const annualOfficialTitle =
+    activeAnnualScope.id === 'ano_completo'
+      ? `COMPARATIVO ANUAL (${activeAnnualYears.join(' · ')})`
+      : `COMPARATIVO ANUAL — ${activeAnnualScope.shortLabel.toUpperCase()} (${activeAnnualYears.join(' · ')})`;
+  const annualChartSubtitle = `Comparativo entre ${activeAnnualYears.join(', ')} · ${activeAnnualScope.shortLabel}`;
+  const annualPrintLabels: StatisticalReportLabels = {
+    ...FISCALIZACAO_PRINT_LABELS,
+    reportTitle: 'ESTATÍSTICA COMPARATIVA POR ANOS — FISCALIZAÇÕES',
+    chartTitle: 'GRÁFICO COMPARATIVO POR ANOS — FISCALIZAÇÕES E NOTIFICAÇÕES',
+    periodSubtitle: `${annualOfficialTitle}${municipioFilter ? ` · ${municipioFilter.toUpperCase()}` : ''}`,
+    filePrefix: 'comparativo-anual-fiscalizacoes',
+    columnLabelFormatter: (col) => String(col),
+  };
 
   // SVG layout constants
   const svgWidth = 960;
@@ -332,19 +516,24 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
     try {
       await generateStatisticalPdfReport({
         matrix,
-        officialTitle: activePeriod.officialTitle,
-        reportYear,
-        monthsSubtitle,
-        hiddenMonths,
+        officialTitle: analysisMode === 'anual' ? 'COMPARATIVO ANUAL' : activePeriod.officialTitle,
+        reportYear:
+          analysisMode === 'anual'
+            ? activeAnnualYears[activeAnnualYears.length - 1] || reportYear
+            : reportYear,
+        monthsSubtitle: analysisMode === 'anual' ? annualChartSubtitle : monthsSubtitle,
+        hiddenMonths: activeHiddenSet,
         monthColors: MONTH_SERIES_COLORS,
         svgElement: chartSvgRef.current,
         options: {
           order: 'table-first',
         },
-        labels: FISCALIZACAO_PRINT_LABELS,
+        labels: analysisMode === 'anual' ? annualPrintLabels : FISCALIZACAO_PRINT_LABELS,
       });
       setPdfGeneratedNotice(
-        `PDF de Fiscalizações (${activePeriod.officialTitle} / ${reportYear}) baixado com sucesso.`
+        analysisMode === 'anual'
+          ? `PDF do Comparativo Anual de Fiscalizações (${annualRangeText}) baixado com sucesso.`
+          : `PDF de Fiscalizações (${activePeriod.officialTitle} / ${reportYear}) baixado com sucesso.`
       );
     } finally {
       setIsGeneratingPdf(false);
@@ -396,24 +585,72 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
           <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pb-3 border-b border-slate-100">
             <div className="flex items-start sm:items-center gap-3">
               <div className="w-10 h-10 rounded-lg bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
-                <BarChart3 className="w-5 h-5" />
+                {analysisMode === 'anual' ? (
+                  <TrendingUp className="w-5 h-5" />
+                ) : (
+                  <BarChart3 className="w-5 h-5" />
+                )}
               </div>
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900">
                   Relatórios Estatísticos de Fiscalizações (Notificações, Autos e Interdições)
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Análise exclusiva das ações fiscalizatórias (DGST / 10º GBM), totalmente separada dos processos administrativos.
+                  {analysisMode === 'anual'
+                    ? 'Comparação direta entre anos (2023, 2024, 2025, 2026...) das ações fiscalizatórias (DGST / 10º GBM).'
+                    : 'Análise exclusiva das ações fiscalizatórias (DGST / 10º GBM), totalmente separada dos processos administrativos.'}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
+              <div className="inline-flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAnalysisMode('periodo');
+                    setDrilldownCell(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    analysisMode === 'periodo'
+                      ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <CalendarRange className="w-3.5 h-3.5" />
+                  <span>Por Período</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAnalysisMode('anual');
+                    setDrilldownCell(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    analysisMode === 'anual'
+                      ? 'bg-amber-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <CalendarDays className="w-3.5 h-3.5" />
+                  <span>Comparar por Anos</span>
+                </button>
+              </div>
+
               <button
                 type="button"
-                onClick={() =>
-                  exportFiscalizacaoStatisticalCSV(matrix, activePeriod.officialTitle, reportYear)
-                }
+                onClick={() => {
+                  if (analysisMode === 'anual') {
+                    exportAnnualStatisticalMatrixCSV(
+                      matrix,
+                      'MODALIDADE / SITUAÇÃO',
+                      annualRangeText,
+                      'estatistica-fiscalizacoes'
+                    );
+                  } else {
+                    exportFiscalizacaoStatisticalCSV(matrix, activePeriod.officialTitle, reportYear);
+                  }
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <FileDown className="w-3.5 h-3.5 text-slate-500" />
@@ -467,115 +704,244 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
           )}
 
           {/* Filters Grid */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-end">
-            <div className="xl:col-span-4">
-              <label className="block text-xs font-semibold text-slate-600 mb-1.5">
-                Periodicidade do Relatório
-              </label>
-              <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200/80">
-                {(
-                  [
-                    { id: 'trimestral', label: 'Trimestral' },
-                    { id: 'quadrimestral', label: 'Quadrimestral' },
-                    { id: 'semestral', label: 'Semestral' },
-                  ] as const
-                ).map((opt) => {
-                  const active = periodType === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => handleChangePeriodType(opt.id)}
-                      className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                        active
-                          ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="xl:col-span-3">
-              <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 mb-1.5">
-                <CalendarRange className="w-3.5 h-3.5 text-slate-400" />
-                <span>Período de Apuração</span>
-              </label>
-              <select
-                value={activePeriod.index}
-                onChange={(e) => handleChangePeriodIndex(Number(e.target.value))}
-                className="w-full px-3 py-2 text-xs font-semibold bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-600/20 text-slate-800 cursor-pointer"
-              >
-                {currentPeriodOptions.map((opt) => (
-                  <option key={opt.index} value={opt.index}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="xl:col-span-5 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1.5">Ano</label>
-                <select
-                  value={reportYear}
-                  onChange={(e) => {
-                    setReportYear(Number(e.target.value));
-                    setDrilldownCell(null);
-                  }}
-                  className="w-full px-2.5 py-2 text-xs font-semibold bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-600/20 text-slate-800 cursor-pointer"
-                >
-                  {yearOptions.map((yr) => (
-                    <option key={yr} value={yr}>
-                      {yr}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
+          {analysisMode === 'periodo' ? (
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-end">
+              <div className="xl:col-span-4">
                 <label className="block text-xs font-semibold text-slate-600 mb-1.5">
-                  Data Considerada
+                  Periodicidade do Relatório
                 </label>
-                <select
-                  value={dateBasis}
-                  onChange={(e) => {
-                    setDateBasis(e.target.value as FiscalizacaoDateBasis);
-                    setDrilldownCell(null);
-                  }}
-                  className="w-full px-2.5 py-2 text-xs font-medium bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-600/20 text-slate-800 cursor-pointer"
-                >
-                  <option value="atos">Atos Lavrados no Mês (Data de cada ato)</option>
-                  <option value="expedicao">Situação Atual (Data do último ato)</option>
-                </select>
+                <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200/80">
+                  {(
+                    [
+                      { id: 'trimestral', label: 'Trimestral' },
+                      { id: 'quadrimestral', label: 'Quadrimestral' },
+                      { id: 'semestral', label: 'Semestral' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = periodType === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleChangePeriodType(opt.id)}
+                        className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
-              <div>
-                <label className="flex items-center gap-1 text-xs font-semibold text-slate-600 mb-1.5">
-                  <Filter className="w-3 h-3 text-slate-400" />
-                  <span>Município</span>
+              <div className="xl:col-span-3">
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 mb-1.5">
+                  <CalendarRange className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Período de Apuração</span>
                 </label>
                 <select
-                  value={municipioFilter}
-                  onChange={(e) => {
-                    setMunicipioFilter(e.target.value);
-                    setDrilldownCell(null);
-                  }}
-                  className="w-full px-2.5 py-2 text-xs font-medium bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-600/20 text-slate-800 cursor-pointer"
+                  value={activePeriod.index}
+                  onChange={(e) => handleChangePeriodIndex(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-xs font-semibold bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-600/20 text-slate-800 cursor-pointer"
                 >
-                  <option value="">Todos</option>
-                  {municipioOptions.map((muni) => (
-                    <option key={muni} value={muni}>
-                      {muni}
+                  {currentPeriodOptions.map((opt) => (
+                    <option key={opt.index} value={opt.index}>
+                      {opt.label}
                     </option>
                   ))}
                 </select>
               </div>
+
+              <div className="xl:col-span-5 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5">Ano</label>
+                  <select
+                    value={reportYear}
+                    onChange={(e) => {
+                      setReportYear(Number(e.target.value));
+                      setDrilldownCell(null);
+                    }}
+                    className="w-full px-2.5 py-2 text-xs font-semibold bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-600/20 text-slate-800 cursor-pointer"
+                  >
+                    {yearOptions.map((yr) => (
+                      <option key={yr} value={yr}>
+                        {yr}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                    Data Considerada
+                  </label>
+                  <select
+                    value={dateBasis}
+                    onChange={(e) => {
+                      setDateBasis(e.target.value as FiscalizacaoDateBasis);
+                      setDrilldownCell(null);
+                    }}
+                    className="w-full px-2.5 py-2 text-xs font-medium bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-600/20 text-slate-800 cursor-pointer"
+                  >
+                    <option value="atos">Atos Lavrados no Mês (Data de cada ato)</option>
+                    <option value="expedicao">Situação Atual (Data do último ato)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="flex items-center gap-1 text-xs font-semibold text-slate-600 mb-1.5">
+                    <Filter className="w-3 h-3 text-slate-400" />
+                    <span>Município</span>
+                  </label>
+                  <select
+                    value={municipioFilter}
+                    onChange={(e) => {
+                      setMunicipioFilter(e.target.value);
+                      setDrilldownCell(null);
+                    }}
+                    className="w-full px-2.5 py-2 text-xs font-medium bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-600/20 text-slate-800 cursor-pointer"
+                  >
+                    <option value="">Todos</option>
+                    {municipioOptions.map((muni) => (
+                      <option key={muni} value={muni}>
+                        {muni}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-end">
+              <div className="xl:col-span-6">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+                    <CalendarDays className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Anos Selecionados para Comparação</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const withData = discoveredAnnualYears
+                        .filter((d) => d.count > 0)
+                        .map((d) => d.year);
+                      setSelectedAnnualYears(
+                        withData.length > 0
+                          ? withData
+                          : discoveredAnnualYears.map((d) => d.year)
+                      );
+                      setHiddenAnnualYears(new Set());
+                      setDrilldownCell(null);
+                    }}
+                    className="text-[11px] font-semibold text-amber-700 hover:underline cursor-pointer"
+                  >
+                    Anos com dados
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {discoveredAnnualYears.map(({ year, count }) => {
+                    const active = activeAnnualYears.includes(year);
+                    const yearIdx = activeAnnualYears.indexOf(year);
+                    const chipColor =
+                      active && yearIdx >= 0
+                        ? MONTH_SERIES_COLORS[yearIdx % MONTH_SERIES_COLORS.length]
+                        : undefined;
+                    return (
+                      <button
+                        key={year}
+                        type="button"
+                        onClick={() => toggleAnnualYearChip(year)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                            : 'bg-slate-50 text-slate-600 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        {chipColor && (
+                          <span
+                            className="w-2.5 h-2.5 rounded-xs shrink-0"
+                            style={{ backgroundColor: chipColor }}
+                          />
+                        )}
+                        <span className="font-mono">{year}</span>
+                        <span
+                          className={`text-[10px] font-mono px-1 rounded ${
+                            active ? 'bg-white/15 text-white' : 'bg-slate-200/80 text-slate-600'
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="xl:col-span-6 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                    Recorte de Meses
+                  </label>
+                  <select
+                    value={annualMonthScope}
+                    onChange={(e) => {
+                      setAnnualMonthScope(e.target.value as AnnualMonthScope);
+                      setDrilldownCell(null);
+                    }}
+                    className="w-full px-2.5 py-2 text-xs font-semibold bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-600/20 text-slate-800 cursor-pointer"
+                  >
+                    {ANNUAL_MONTH_SCOPES.map((sc) => (
+                      <option key={sc.id} value={sc.id}>
+                        {sc.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                    Data Considerada
+                  </label>
+                  <select
+                    value={dateBasis}
+                    onChange={(e) => {
+                      setDateBasis(e.target.value as FiscalizacaoDateBasis);
+                      setDrilldownCell(null);
+                    }}
+                    className="w-full px-2.5 py-2 text-xs font-medium bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-600/20 text-slate-800 cursor-pointer"
+                  >
+                    <option value="atos">Atos Lavrados (Data de cada ato)</option>
+                    <option value="expedicao">Situação Atual (Data do último ato)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="flex items-center gap-1 text-xs font-semibold text-slate-600 mb-1.5">
+                    <Filter className="w-3 h-3 text-slate-400" />
+                    <span>Município</span>
+                  </label>
+                  <select
+                    value={municipioFilter}
+                    onChange={(e) => {
+                      setMunicipioFilter(e.target.value);
+                      setDrilldownCell(null);
+                    }}
+                    className="w-full px-2.5 py-2 text-xs font-medium bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-600/20 text-slate-800 cursor-pointer"
+                  >
+                    <option value="">Todos</option>
+                    {municipioOptions.map((muni) => (
+                      <option key={muni} value={muni}>
+                        {muni}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Display toggles */}
           <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
@@ -602,7 +968,9 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
             </div>
 
             <span className="text-[11px] text-slate-500">
-              Dica: clique em qualquer número do quadro ou barra do gráfico para listar as notificações/autos daquele mês.
+              {analysisMode === 'anual'
+                ? 'Dica: clique em qualquer número ou barra para listar as fiscalizações daquele ano.'
+                : 'Dica: clique em qualquer número do quadro ou barra do gráfico para listar as notificações/autos daquele mês.'}
             </span>
           </div>
         </div>
@@ -611,14 +979,17 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 print:hidden">
           <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
             <p className="text-xs font-medium text-slate-500">
-              {dateBasis === 'atos' ? 'Atos Lavrados' : 'Total de Fiscalizações'} (
-              {activePeriod.officialTitle})
+              {analysisMode === 'anual'
+                ? `${dateBasis === 'atos' ? 'Atos Lavrados' : 'Total'} (${annualRangeText})`
+                : `${dateBasis === 'atos' ? 'Atos Lavrados' : 'Total de Fiscalizações'} (${activePeriod.officialTitle})`}
             </p>
             <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums font-mono">
               {matrix.grandTotal}
             </p>
             <p className="text-[11px] text-slate-500 mt-1">
-              Meses: {monthsSubtitle} · {reportYear}
+              {analysisMode === 'anual'
+                ? `${activeAnnualYears.length} ano(s) · ${activeAnnualScope.shortLabel}`
+                : `Meses: ${monthsSubtitle} · ${reportYear}`}
             </p>
           </div>
 
@@ -639,25 +1010,45 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-            <p className="text-xs font-medium text-slate-500">Mês de Pico</p>
+            <p className="text-xs font-medium text-slate-500">
+              {analysisMode === 'anual' ? 'Ano de Maior Volume' : 'Mês de Pico'}
+            </p>
             <p className="text-lg font-bold text-slate-900 mt-1">
-              {kpis.peakMonthCount > 0 ? MONTH_FULL_PT[kpis.peakMonth] : '—'}
+              {kpis.peakMonthCount > 0 ? formatSeriesFullLabel(kpis.peakMonth) : '—'}
             </p>
             <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
               <strong className="font-mono text-slate-900">{kpis.peakMonthCount}</strong>{' '}
-              ação(ões) no mês
+              {analysisMode === 'anual' ? 'ação(ões) no ano' : 'ação(ões) no mês'}
             </p>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-            <p className="text-xs font-medium text-slate-500">Autos de Infração / Interdições</p>
-            <p className="text-2xl font-bold text-amber-700 mt-1 tabular-nums font-mono">
-              {kpis.autosEInterdicoes}
-            </p>
-            <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
-              {kpis.autosPct}% do volume no período
-            </p>
-          </div>
+          {analysisMode === 'anual' ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
+              <p className="text-xs font-medium text-slate-500">Variação Anual (Último Exercício)</p>
+              <p
+                className={`text-2xl font-bold mt-1 tabular-nums font-mono ${
+                  kpis.yoyPositive === null
+                    ? 'text-slate-700'
+                    : kpis.yoyPositive
+                    ? 'text-emerald-700'
+                    : 'text-rose-700'
+                }`}
+              >
+                {kpis.yoyLabel}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">{kpis.yoySubtitle}</p>
+            </div>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
+              <p className="text-xs font-medium text-slate-500">Autos de Infração / Interdições</p>
+              <p className="text-2xl font-bold text-amber-700 mt-1 tabular-nums font-mono">
+                {kpis.autosEInterdicoes}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                {kpis.autosPct}% do volume no período
+              </p>
+            </div>
+          )}
         </div>
 
         {/* Report Sheets */}
@@ -680,10 +1071,14 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                 </p>
                 <div className="pt-2">
                   <p className="text-xs sm:text-sm font-bold text-slate-900 uppercase">
-                    ESTATÍSTICA DE FISCALIZAÇÕES E NOTIFICAÇÕES
+                    {analysisMode === 'anual'
+                      ? 'ESTATÍSTICA COMPARATIVA POR ANOS — FISCALIZAÇÕES'
+                      : 'ESTATÍSTICA DE FISCALIZAÇÕES E NOTIFICAÇÕES'}
                   </p>
                   <p className="text-xs font-bold text-slate-700 uppercase">
-                    {activePeriod.officialTitle} / {reportYear}
+                    {analysisMode === 'anual'
+                      ? annualOfficialTitle
+                      : `${activePeriod.officialTitle} / ${reportYear}`}
                     {municipioFilter ? ` · ${municipioFilter.toUpperCase()}` : ''}
                   </p>
                 </div>
@@ -696,12 +1091,12 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                       <th className="border border-slate-800 py-2.5 px-3 text-center font-bold uppercase tracking-wide min-w-[190px]">
                         MODALIDADE / SITUAÇÃO
                       </th>
-                      {activePeriod.months.map((m) => (
+                      {activeSeriesKeys.map((m) => (
                         <th
                           key={m}
                           className="border border-slate-800 py-2.5 px-2.5 text-center font-bold uppercase w-16"
                         >
-                          {MONTH_ABBR[m]}
+                          {formatSeriesLabel(m)}
                         </th>
                       ))}
                       <th className="border border-slate-800 py-2.5 px-2.5 text-center font-bold uppercase w-20">
@@ -715,10 +1110,14 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                         <td className="border border-slate-800 py-2.5 px-3 text-center font-bold text-slate-900 uppercase text-xs">
                           {row.category}
                         </td>
-                        {activePeriod.months.map((m) => {
+                        {activeSeriesKeys.map((m) => {
                           const val = row.byMonth[m] || 0;
                           const cellKey = `${row.category}::${m}`;
                           const isSelected = drilldownCell?.key === cellKey;
+                          const colFullLabel =
+                            analysisMode === 'anual'
+                              ? `${m}${activeAnnualScope.id !== 'ano_completo' ? ` (${activeAnnualScope.shortLabel})` : ''}`
+                              : `${MONTH_FULL_PT[m]} / ${reportYear}`;
                           return (
                             <td
                               key={m}
@@ -732,7 +1131,7 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                                 onClick={() =>
                                   setDrilldownCell({
                                     key: cellKey,
-                                    title: `${row.category} · ${MONTH_FULL_PT[m]} / ${reportYear}`,
+                                    title: `${row.category} · ${colFullLabel}`,
                                   })
                                 }
                                 className={`w-full py-2.5 px-2 text-center transition-colors ${
@@ -742,7 +1141,7 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                                 }`}
                                 title={
                                   val > 0
-                                    ? `Clique para visualizar ${val} fiscalização(ões) de ${row.category} em ${MONTH_FULL_PT[m]}`
+                                    ? `Clique para visualizar ${val} fiscalização(ões) de ${row.category} em ${colFullLabel}`
                                     : undefined
                                 }
                               >
@@ -758,7 +1157,10 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                             onClick={() =>
                               setDrilldownCell({
                                 key: `${row.category}::TOTAL`,
-                                title: `${row.category} · ${activePeriod.officialTitle} / ${reportYear}`,
+                                title:
+                                  analysisMode === 'anual'
+                                    ? `${row.category} · ${annualRangeText}`
+                                    : `${row.category} · ${activePeriod.officialTitle} / ${reportYear}`,
                               })
                             }
                             className={`w-full py-2.5 px-2 text-center transition-colors ${
@@ -777,8 +1179,12 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                       <td className="border border-slate-800 py-2.5 px-3 text-center uppercase text-xs font-bold">
                         TOTAL
                       </td>
-                      {activePeriod.months.map((m) => {
+                      {activeSeriesKeys.map((m) => {
                         const val = matrix.totalsByMonth[m] || 0;
+                        const colFullLabel =
+                          analysisMode === 'anual'
+                            ? `${m}${activeAnnualScope.id !== 'ano_completo' ? ` (${activeAnnualScope.shortLabel})` : ''}`
+                            : `${MONTH_FULL_PT[m]} / ${reportYear}`;
                         return (
                           <td
                             key={m}
@@ -790,7 +1196,7 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                               onClick={() =>
                                 setDrilldownCell({
                                   key: `TOTAL::${m}`,
-                                  title: `Todas as Fiscalizações · ${MONTH_FULL_PT[m]} / ${reportYear}`,
+                                  title: `Todas as Fiscalizações · ${colFullLabel}`,
                                 })
                               }
                               className={`w-full py-2.5 px-2 text-center transition-colors ${
@@ -809,7 +1215,10 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                           onClick={() =>
                             setDrilldownCell({
                               key: 'TOTAL::TOTAL',
-                              title: `Consolidado Geral · ${activePeriod.officialTitle} / ${reportYear}`,
+                              title:
+                                analysisMode === 'anual'
+                                  ? `Consolidado Geral · ${annualRangeText}`
+                                  : `Consolidado Geral · ${activePeriod.officialTitle} / ${reportYear}`,
                             })
                           }
                           className={`w-full py-2.5 px-2 text-center transition-colors ${
@@ -827,56 +1236,128 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
               </div>
             </section>
 
-            {/* Share Summary Side Card */}
+            {/* Share Summary / Annual Evolution Side Card */}
             <section className="xl:col-span-4 bg-white border border-slate-200 rounded-xl shadow-xs p-5 flex flex-col justify-between gap-4 print:hidden">
               <div className="space-y-1">
                 <div className="flex items-center gap-2 text-slate-900 font-bold text-sm">
-                  <Table2 className="w-4 h-4 text-amber-600" />
-                  <span>Distribuição Percentual</span>
+                  {analysisMode === 'anual' ? (
+                    <TrendingUp className="w-4 h-4 text-amber-600" />
+                  ) : (
+                    <Table2 className="w-4 h-4 text-amber-600" />
+                  )}
+                  <span>
+                    {analysisMode === 'anual' ? 'Evolução por Ano' : 'Distribuição Percentual'}
+                  </span>
                 </div>
                 <p className="text-xs text-slate-500">
-                  Participação por modalidade fiscalizatória em {activePeriod.officialTitle.toLowerCase()} de {reportYear}.
+                  {analysisMode === 'anual'
+                    ? `Total anual de ações fiscalizatórias (${annualRangeText}).`
+                    : `Participação por modalidade fiscalizatória em ${activePeriod.officialTitle.toLowerCase()} de ${reportYear}.`}
                 </p>
               </div>
 
-              <div className="space-y-3.5">
-                {FISCALIZACAO_REPORT_CATEGORIES.map((category) => {
-                  const row = matrix.rows.find((r) => r.category === category);
-                  const count = row?.total || 0;
-                  const pct = matrix.grandTotal > 0 ? (count / matrix.grandTotal) * 100 : 0;
-                  const barColor =
-                    category === 'NOTIFICAÇÃO'
-                      ? 'bg-amber-500'
-                      : category === '1º AUTO DE INFRAÇÃO'
-                      ? 'bg-orange-600'
-                      : category === '2º AUTO DE INFRAÇÃO'
-                      ? 'bg-rose-600'
-                      : category === 'INTERDIÇÃO / TAC'
-                      ? 'bg-purple-700'
-                      : 'bg-emerald-600';
+              {analysisMode === 'anual' ? (
+                <div className="space-y-3.5">
+                  {activeAnnualYears.map((yr, idx) => {
+                    const count = annualMatrix.totalsByMonth[yr] || 0;
+                    const maxYrTotal = Math.max(
+                      1,
+                      ...activeAnnualYears.map((y) => annualMatrix.totalsByMonth[y] || 0)
+                    );
+                    const barPct = (count / maxYrTotal) * 100;
+                    const sharePct =
+                      annualMatrix.grandTotal > 0 ? (count / annualMatrix.grandTotal) * 100 : 0;
+                    const prevYr = idx > 0 ? activeAnnualYears[idx - 1] : null;
+                    const prevCount = prevYr !== null ? annualMatrix.totalsByMonth[prevYr] || 0 : 0;
+                    const yoy =
+                      prevYr !== null && prevCount > 0
+                        ? ((count - prevCount) / prevCount) * 100
+                        : null;
+                    const color = MONTH_SERIES_COLORS[idx % MONTH_SERIES_COLORS.length];
 
-                  return (
-                    <div key={category} className="space-y-1">
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="font-semibold text-slate-700 truncate">{category}</span>
-                        <span className="font-mono tabular-nums text-slate-600 shrink-0">
-                          <strong className="text-slate-900">{count}</strong> (
-                          {pct.toFixed(1).replace('.', ',')}%)
-                        </span>
+                    return (
+                      <div key={yr} className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="inline-flex items-center gap-1.5 font-bold text-slate-800 font-mono">
+                            <span
+                              className="w-2.5 h-2.5 rounded-xs shrink-0"
+                              style={{ backgroundColor: color }}
+                            />
+                            <span>{yr}</span>
+                          </span>
+                          <span className="font-mono tabular-nums text-slate-600 shrink-0 flex items-center gap-1.5">
+                            {yoy !== null && (
+                              <span
+                                className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                  yoy >= 0
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : 'bg-rose-50 text-rose-700'
+                                }`}
+                              >
+                                {yoy >= 0 ? '+' : ''}
+                                {yoy.toFixed(1).replace('.', ',')}%
+                              </span>
+                            )}
+                            <span>
+                              <strong className="text-slate-900">{count}</strong> (
+                              {sharePct.toFixed(1).replace('.', ',')}%)
+                            </span>
+                          </span>
+                        </div>
+                        <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all duration-300"
+                            style={{ width: `${Math.min(100, barPct)}%`, backgroundColor: color }}
+                          />
+                        </div>
                       </div>
-                      <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
-                        <div
-                          className={`h-full rounded-full transition-all duration-300 ${barColor}`}
-                          style={{ width: `${Math.min(100, pct)}%` }}
-                        />
+                    );
+                  })}
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
+                    <span>Média por ano selecionado</span>
+                    <strong className="font-mono text-slate-900">{kpis.annualAvg} /ano</strong>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3.5">
+                  {FISCALIZACAO_REPORT_CATEGORIES.map((category) => {
+                    const row = matrix.rows.find((r) => r.category === category);
+                    const count = row?.total || 0;
+                    const pct = matrix.grandTotal > 0 ? (count / matrix.grandTotal) * 100 : 0;
+                    const barColor =
+                      category === 'NOTIFICAÇÃO'
+                        ? 'bg-amber-500'
+                        : category === '1º AUTO DE INFRAÇÃO'
+                        ? 'bg-orange-600'
+                        : category === '2º AUTO DE INFRAÇÃO'
+                        ? 'bg-rose-600'
+                        : category === 'INTERDIÇÃO / TAC'
+                        ? 'bg-purple-700'
+                        : 'bg-emerald-600';
+
+                    return (
+                      <div key={category} className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-slate-700 truncate">{category}</span>
+                          <span className="font-mono tabular-nums text-slate-600 shrink-0">
+                            <strong className="text-slate-900">{count}</strong> (
+                            {pct.toFixed(1).replace('.', ',')}%)
+                          </span>
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                            style={{ width: `${Math.min(100, pct)}%` }}
+                          />
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
 
               <div className="pt-3 border-t border-slate-100 text-[11px] text-slate-500 leading-relaxed">
-                Alterne <strong>Data Considerada</strong> entre <em>Atos Lavrados no Mês</em> (contabiliza cada notificação, auto ou interdição na data exata em que foi lavrado) e <em>Situação Atual</em> (contabiliza cada registro uma vez na data do ato correspondente à sua situação vigente).
+                Alterne <strong>Data Considerada</strong> entre <em>Atos Lavrados</em> (contabiliza cada notificação, auto ou interdição na data exata em que foi lavrado) e <em>Situação Atual</em> (contabiliza cada registro uma vez na data do ato correspondente à sua situação vigente).
               </div>
             </section>
           </div>
@@ -885,23 +1366,28 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
           <section className="bg-white border border-slate-200 rounded-xl shadow-xs p-5 sm:p-6 print:border-slate-300 print:shadow-none print:break-inside-avoid">
             <div className="text-center space-y-0.5 mb-4">
               <h3 className="text-sm sm:text-base font-bold text-slate-900 uppercase tracking-tight">
-                Gráfico da Estatística de Fiscalizações e Notificações
+                {analysisMode === 'anual'
+                  ? 'Gráfico Comparativo por Anos — Fiscalizações e Notificações'
+                  : 'Gráfico da Estatística de Fiscalizações e Notificações'}
               </h3>
               <p className="text-xs sm:text-sm font-bold text-slate-700 uppercase">
-                {activePeriod.officialTitle} / {reportYear}
+                {analysisMode === 'anual'
+                  ? annualOfficialTitle
+                  : `${activePeriod.officialTitle} / ${reportYear}`}
               </p>
             </div>
 
             <div className="border border-slate-200 rounded-lg p-4 sm:p-5 bg-white relative">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3">
                 <span className="text-sm sm:text-base font-medium text-slate-600">
-                  {monthsSubtitle}
+                  {analysisMode === 'anual' ? annualChartSubtitle : monthsSubtitle}
                 </span>
 
                 <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-                  {activePeriod.months.map((m, idx) => {
+                  {activeSeriesKeys.map((m, idx) => {
                     const color = MONTH_SERIES_COLORS[idx % MONTH_SERIES_COLORS.length];
-                    const isHidden = hiddenMonths.has(m);
+                    const isHidden = activeHiddenSet.has(m);
+                    const fullLabel = formatSeriesFullLabel(m);
                     return (
                       <button
                         key={m}
@@ -909,8 +1395,8 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                         onClick={() => toggleMonthSeries(m)}
                         title={
                           isHidden
-                            ? `Clique para exibir ${MONTH_FULL_PT[m]}`
-                            : `Clique para ocultar ${MONTH_FULL_PT[m]}`
+                            ? `Clique para exibir ${fullLabel}`
+                            : `Clique para ocultar ${fullLabel}`
                         }
                         className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs font-semibold transition-opacity cursor-pointer print:cursor-default ${
                           isHidden
@@ -922,7 +1408,7 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                           className="w-3 h-3 rounded-xs shrink-0"
                           style={{ backgroundColor: color }}
                         />
-                        <span>{MONTH_ABBR[m]}</span>
+                        <span>{formatSeriesLabel(m)}</span>
                       </button>
                     );
                   })}
@@ -932,10 +1418,12 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
               {matrix.grandTotal === 0 ? (
                 <div className="py-16 text-center space-y-2 text-slate-500">
                   <p className="text-sm font-semibold text-slate-700">
-                    Sem fiscalizações encontradas para {activePeriod.officialTitle} / {reportYear}
+                    {analysisMode === 'anual'
+                      ? `Sem fiscalizações encontradas nos anos selecionados (${activeAnnualYears.join(', ')})`
+                      : `Sem fiscalizações encontradas para ${activePeriod.officialTitle} / ${reportYear}`}
                   </p>
                   <p className="text-xs max-w-md mx-auto">
-                    Nenhum registro possui data correspondente neste período. Selecione outro ano, trimestre/quadrimestre/semestre ou ajuste o filtro de município.
+                    Nenhum registro possui data correspondente neste recorte. Selecione outros anos/períodos ou ajuste o filtro de município.
                   </p>
                 </div>
               ) : (
@@ -945,7 +1433,11 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                     viewBox={`0 0 ${svgWidth} ${svgHeight}`}
                     className="w-full min-w-[680px] print:min-w-0 h-auto select-none"
                     role="img"
-                    aria-label={`Gráfico estatístico de fiscalizações — ${activePeriod.officialTitle} de ${reportYear}`}
+                    aria-label={
+                      analysisMode === 'anual'
+                        ? `Gráfico comparativo por anos de fiscalizações (${activeAnnualYears.join(', ')})`
+                        : `Gráfico estatístico de fiscalizações — ${activePeriod.officialTitle} de ${reportYear}`
+                    }
                   >
                     {ticks.map((tick) => {
                       const ratio = maxTick > 0 ? tick / maxTick : 0;
@@ -991,7 +1483,7 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                       return (
                         <g key={group.key}>
                           {visibleMonths.map((month, visIdx) => {
-                            const origMonthIdx = activePeriod.months.indexOf(month);
+                            const origMonthIdx = activeSeriesKeys.indexOf(month);
                             const color =
                               MONTH_SERIES_COLORS[origMonthIdx % MONTH_SERIES_COLORS.length];
                             const val = group.valuesByMonth[month] || 0;
@@ -1000,6 +1492,12 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                             const bx = barsStartX + visIdx * (barW + barGap);
                             const by = padTop + plotHeight - barH;
                             const monthTotal = matrix.totalsByMonth[month] || 0;
+                            const prevSeriesKey =
+                              origMonthIdx > 0 ? activeSeriesKeys[origMonthIdx - 1] : undefined;
+                            const prevYearVal =
+                              analysisMode === 'anual' && prevSeriesKey !== undefined
+                                ? group.valuesByMonth[prevSeriesKey] || 0
+                                : undefined;
 
                             return (
                               <g
@@ -1011,6 +1509,7 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                                     month,
                                     value: val,
                                     monthTotal,
+                                    prevYearVal,
                                     xPct: ((bx + barW / 2) / svgWidth) * 100,
                                     yPct: (by / svgHeight) * 100,
                                   })
@@ -1021,7 +1520,10 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                                     const cellKey = `${group.key}::${month}`;
                                     setDrilldownCell({
                                       key: cellKey,
-                                      title: `${group.label} · ${MONTH_FULL_PT[month]} / ${reportYear}`,
+                                      title:
+                                        analysisMode === 'anual'
+                                          ? `${group.label} · ${month}`
+                                          : `${group.label} · ${MONTH_FULL_PT[month]} / ${reportYear}`,
                                     });
                                   }
                                 }}
@@ -1090,7 +1592,7 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                     >
                       <p className="font-bold text-slate-100">{hoveredBar.groupLabel}</p>
                       <p className="text-slate-300 text-[11px] mt-0.5 tabular-nums">
-                        {MONTH_FULL_PT[hoveredBar.month]}:{' '}
+                        {formatSeriesFullLabel(hoveredBar.month)}:{' '}
                         <strong className="text-white font-mono">{hoveredBar.value}</strong>{' '}
                         {hoveredBar.groupLabel !== 'TOTAL' && hoveredBar.monthTotal > 0 && (
                           <span>
@@ -1102,6 +1604,30 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
                           </span>
                         )}
                       </p>
+                      {analysisMode === 'anual' &&
+                        hoveredBar.prevYearVal !== undefined &&
+                        hoveredBar.prevYearVal > 0 && (
+                          <p className="text-[10.5px] text-slate-300 mt-0.5 tabular-nums">
+                            vs ano anterior:{' '}
+                            <strong
+                              className={
+                                hoveredBar.value >= hoveredBar.prevYearVal
+                                  ? 'text-emerald-400 font-mono'
+                                  : 'text-rose-400 font-mono'
+                              }
+                            >
+                              {hoveredBar.value >= hoveredBar.prevYearVal ? '+' : ''}
+                              {(
+                                ((hoveredBar.value - hoveredBar.prevYearVal) /
+                                  hoveredBar.prevYearVal) *
+                                100
+                              )
+                                .toFixed(1)
+                                .replace('.', ',')}
+                              %
+                            </strong>
+                          </p>
+                        )}
                     </div>
                   )}
                 </div>
@@ -1205,10 +1731,14 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
         isOpen={isPrintModalOpen}
         onClose={() => setIsPrintModalOpen(false)}
         matrix={matrix}
-        officialTitle={activePeriod.officialTitle}
-        reportYear={reportYear}
-        monthsSubtitle={monthsSubtitle}
-        hiddenMonths={hiddenMonths}
+        officialTitle={analysisMode === 'anual' ? 'COMPARATIVO ANUAL' : activePeriod.officialTitle}
+        reportYear={
+          analysisMode === 'anual'
+            ? activeAnnualYears[activeAnnualYears.length - 1] || reportYear
+            : reportYear
+        }
+        monthsSubtitle={analysisMode === 'anual' ? annualChartSubtitle : monthsSubtitle}
+        hiddenMonths={activeHiddenSet}
         monthColors={MONTH_SERIES_COLORS}
         chartGroups={chartGroups}
         visibleMonths={visibleMonths}
@@ -1216,7 +1746,7 @@ export const FiscalizacaoStatisticalDashboard: React.FC<
         maxTick={maxTick}
         showBarValues={showBarValues}
         categoryMultilineLabels={FISCALIZACAO_MULTILINE_LABELS}
-        labels={FISCALIZACAO_PRINT_LABELS}
+        labels={analysisMode === 'anual' ? annualPrintLabels : FISCALIZACAO_PRINT_LABELS}
       />
 
       {editingRecord && (

@@ -3,24 +3,36 @@ import { BuildingNotification } from '../types';
 import { NotificationRow } from './NotificationRow';
 import { calcularPrazoProcesso } from '../utils/helpers';
 import { buildProcessLinkIndex } from '../utils/processLinks';
+import { buildRequesterGroups, RequesterGroup } from '../utils/requesterGrouping';
+import { RequesterProfileModal } from './RequesterProfileModal';
 import {
   AlertTriangle,
   Archive,
+  Building2,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Clock,
   FolderOpen,
   Layers,
+  Loader2,
   Maximize2,
   Minimize2,
   PlusCircle,
+  Search,
   UploadCloud,
+  X,
 } from 'lucide-react';
 
 interface NotificationTableProps {
   notifications: BuildingNotification[];
   allNotifications?: BuildingNotification[];
+  allYearsNotifications?: BuildingNotification[];
+  isLoadingAllYears?: boolean;
+  hasLoadedAllYears?: boolean;
+  selectedYear?: string;
+  onEnsureAllYearsLoaded?: () => void;
   onEdit: (notification: BuildingNotification) => void;
   onDelete?: (notification: BuildingNotification) => void;
   onAddQuickNote: (id: string, noteText: string, author: string) => void;
@@ -32,6 +44,8 @@ interface NotificationTableProps {
   onOpenImportModal?: () => void;
   onOpenNewRecordModal?: () => void;
   selectedLocalizacao?: string;
+  hydratingIds?: Set<string>;
+  onHydrateNotification?: (notification: BuildingNotification) => void;
 }
 
 const normalizeLocalizacao = (loc?: string) =>
@@ -121,6 +135,11 @@ const NotificationTableHead: React.FC = () => (
 export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
   notifications,
   allNotifications,
+  allYearsNotifications,
+  isLoadingAllYears = false,
+  hasLoadedAllYears = false,
+  selectedYear,
+  onEnsureAllYearsLoaded,
   onEdit,
   onDelete,
   onAddQuickNote,
@@ -132,15 +151,33 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
   onOpenImportModal,
   onOpenNewRecordModal,
   selectedLocalizacao,
+  hydratingIds,
+  onHydrateNotification,
 }) => {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [isActiveExpanded, setIsActiveExpanded] = useState(true);
   const [isProntoExpanded, setIsProntoExpanded] = useState(false);
   const [isArchiveExpanded, setIsArchiveExpanded] = useState(false);
+  const [isRequesterExpanded, setIsRequesterExpanded] = useState(false);
+  const [requesterSearch, setRequesterSearch] = useState('');
+  const [requesterFilterMode, setRequesterFilterMode] = useState<
+    'todos' | 'com_documento' | 'multi_processos' | 'com_pendencias' | 'com_vencidos'
+  >('todos');
+  const [requesterSortMode, setRequesterSortMode] = useState<
+    'mais_processos' | 'nome' | 'mais_vencidos' | 'mais_recente'
+  >('mais_processos');
+  const [groupBranchesByRoot, setGroupBranchesByRoot] = useState(false);
+  const [includeAllYearsInRequesters, setIncludeAllYearsInRequesters] = useState(false);
+  const [visibleRequesterLimit, setVisibleRequesterLimit] = useState(48);
+  const [selectedRequesterKey, setSelectedRequesterKey] = useState<string | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const highlightTimeoutRef = useRef<number | null>(null);
   const onEnsureProcessVisibleRef = useRef(onEnsureProcessVisible);
   onEnsureProcessVisibleRef.current = onEnsureProcessVisible;
+  const onHydrateRef = useRef(onHydrateNotification);
+  onHydrateRef.current = onHydrateNotification;
+  const notificationsRef = useRef(notifications);
+  notificationsRef.current = notifications;
 
   useEffect(() => {
     if (!selectedLocalizacao) return;
@@ -177,6 +214,9 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
     }
 
     onEnsureProcessVisibleRef.current?.(target);
+    if (target._hydrated === false) {
+      onHydrateRef.current?.(target);
+    }
 
     setExpandedIds((prev) => {
       const next = new Set(prev);
@@ -277,6 +317,10 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
         next.delete(id);
       } else {
         next.add(id);
+        const target = notificationsRef.current.find((n) => n.id === id);
+        if (target && target._hydrated === false) {
+          onHydrateRef.current?.(target);
+        }
       }
       return next;
     });
@@ -292,7 +336,12 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
       if (currentlyAllExpanded) {
         items.forEach((item) => next.delete(item.id));
       } else {
-        items.forEach((item) => next.add(item.id));
+        items.forEach((item) => {
+          next.add(item.id);
+          if (item._hydrated === false) {
+            onHydrateRef.current?.(item);
+          }
+        });
       }
       return next;
     });
@@ -301,6 +350,103 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
   const allActiveExpanded = isSectionAllExpanded(activeNotifications);
   const allProntoExpanded = isSectionAllExpanded(prontoNotifications);
   const allArchiveExpanded = isSectionAllExpanded(archivedNotifications);
+
+  const requesterSourceRecords = useMemo(() => {
+    if (
+      includeAllYearsInRequesters &&
+      allYearsNotifications &&
+      allYearsNotifications.length > 0
+    ) {
+      return allYearsNotifications;
+    }
+    return notifications;
+  }, [includeAllYearsInRequesters, allYearsNotifications, notifications]);
+
+  const requesterGroups = useMemo(
+    () =>
+      buildRequesterGroups(requesterSourceRecords, {
+        groupBranchesByRoot,
+      }),
+    [requesterSourceRecords, groupBranchesByRoot]
+  );
+
+  const { withDocCount, multiProcessCount } = useMemo(() => {
+    let withDoc = 0;
+    let multi = 0;
+    for (const g of requesterGroups) {
+      if (g.docType !== 'NONE') withDoc += 1;
+      if (g.stats.total >= 2) multi += 1;
+    }
+    return { withDocCount: withDoc, multiProcessCount: multi };
+  }, [requesterGroups]);
+
+  const filteredRequesterGroups = useMemo(() => {
+    const term = requesterSearch.trim().toLowerCase();
+    const termDigits = term.replace(/[^\d]/g, '');
+
+    const list = requesterGroups.filter((g) => {
+      if (requesterFilterMode === 'com_documento' && g.docType === 'NONE') return false;
+      if (requesterFilterMode === 'multi_processos' && g.stats.total < 2) return false;
+      if (requesterFilterMode === 'com_pendencias' && g.stats.emTramitacao === 0) return false;
+      if (requesterFilterMode === 'com_vencidos' && g.stats.vencidos === 0) return false;
+
+      if (term) {
+        const matchName =
+          g.displayName.toLowerCase().includes(term) ||
+          g.aliasNames.some((a) => a.toLowerCase().includes(term)) ||
+          g.edificacoes.some((e) => e.toLowerCase().includes(term));
+        const matchDoc =
+          g.docFormatted.toLowerCase().includes(term) ||
+          (termDigits.length >= 3 && g.docDigits.includes(termDigits));
+        const matchMun = g.municipios.some((m) => m.toLowerCase().includes(term));
+        if (!matchName && !matchDoc && !matchMun) return false;
+      }
+
+      return true;
+    });
+
+    if (requesterSortMode === 'nome') {
+      return [...list].sort((a, b) => a.displayName.localeCompare(b.displayName, 'pt-BR'));
+    }
+    if (requesterSortMode === 'mais_vencidos') {
+      return [...list].sort((a, b) => {
+        if (b.stats.vencidos !== a.stats.vencidos) return b.stats.vencidos - a.stats.vencidos;
+        if (b.stats.emTramitacao !== a.stats.emTramitacao) {
+          return b.stats.emTramitacao - a.stats.emTramitacao;
+        }
+        return b.stats.total - a.stats.total;
+      });
+    }
+    if (requesterSortMode === 'mais_recente') {
+      return [...list].sort((a, b) => {
+        if (b.latestDateISO !== a.latestDateISO) {
+          return b.latestDateISO.localeCompare(a.latestDateISO);
+        }
+        return b.stats.total - a.stats.total;
+      });
+    }
+
+    return list;
+  }, [requesterGroups, requesterSearch, requesterFilterMode, requesterSortMode]);
+
+  const visibleRequesterGroups = useMemo(
+    () => filteredRequesterGroups.slice(0, visibleRequesterLimit),
+    [filteredRequesterGroups, visibleRequesterLimit]
+  );
+
+  const selectedRequesterGroup: RequesterGroup | null = useMemo(() => {
+    if (!selectedRequesterKey) return null;
+    return requesterGroups.find((g) => g.key === selectedRequesterKey) || null;
+  }, [selectedRequesterKey, requesterGroups]);
+
+  const handleToggleIncludeAllYears = () => {
+    const next = !includeAllYearsInRequesters;
+    setIncludeAllYearsInRequesters(next);
+    setVisibleRequesterLimit(48);
+    if (next && !hasLoadedAllYears) {
+      onEnsureAllYearsLoaded?.();
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -435,6 +581,7 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
                         linkInfo={linkIndex.get(notif.id)}
                         onNavigateToProcess={handleNavigateToProcess}
                         isHighlighted={highlightedId === notif.id}
+                        isHydrating={hydratingIds?.has(notif.id)}
                       />
                     ))
                   ) : notifications.length > 0 ? (
@@ -618,6 +765,7 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
                           linkInfo={linkIndex.get(notif.id)}
                           onNavigateToProcess={handleNavigateToProcess}
                           isHighlighted={highlightedId === notif.id}
+                          isHydrating={hydratingIds?.has(notif.id)}
                         />
                       ))}
                     </tbody>
@@ -741,6 +889,7 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
                           linkInfo={linkIndex.get(notif.id)}
                           onNavigateToProcess={handleNavigateToProcess}
                           isHighlighted={highlightedId === notif.id}
+                          isHydrating={hydratingIds?.has(notif.id)}
                         />
                       ))}
                     </tbody>
@@ -755,6 +904,305 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
           </div>
         )}
       </section>
+
+      {/* Expandable Dashboard 4: Por Requerente / CNPJ / CPF (agrupa projetos e processos do mesmo requerente) */}
+      <section
+        aria-label="Processos agrupados por requerente ou CNPJ"
+        className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden"
+      >
+        <button
+          type="button"
+          onClick={() => setIsRequesterExpanded((prev) => !prev)}
+          aria-expanded={isRequesterExpanded}
+          className="w-full px-4 py-3.5 bg-slate-50/80 hover:bg-slate-100/70 transition-colors flex flex-wrap items-center justify-between gap-3 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600/30"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-indigo-50 border border-indigo-200/80 text-indigo-700 flex items-center justify-center shrink-0">
+              <Building2 className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xs sm:text-sm font-bold text-slate-800">
+                  Por Requerente · Agrupamento por CNPJ / CPF
+                </h2>
+                <span className="text-slate-400 text-xs" aria-hidden="true">·</span>
+                <span className="text-xs font-semibold text-indigo-800 tabular-nums">
+                  {requesterGroups.length}{' '}
+                  {requesterGroups.length === 1 ? 'requerente' : 'requerentes'}
+                </span>
+                {withDocCount > 0 && (
+                  <>
+                    <span className="text-slate-300 text-xs" aria-hidden="true">·</span>
+                    <span className="text-xs font-medium text-slate-700 tabular-nums">
+                      {withDocCount} com CNPJ/CPF
+                    </span>
+                  </>
+                )}
+                {multiProcessCount > 0 && (
+                  <>
+                    <span className="text-slate-300 text-xs" aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded tabular-nums">
+                      {multiProcessCount} com 2+ processos
+                    </span>
+                  </>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Reagrupa projetos e processos pelo CNPJ/CPF ou requerente (ex: Prefeitura Municipal de Itaguaí) · Clique no perfil para ver tudo em um mesmo ambiente
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 text-xs font-medium text-slate-600 whitespace-nowrap shrink-0">
+            <span>{isRequesterExpanded ? 'Minimizar' : 'Expandir'}</span>
+            {isRequesterExpanded ? (
+              <ChevronUp className="w-4 h-4 text-slate-500" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-500" />
+            )}
+          </div>
+        </button>
+
+        {isRequesterExpanded && (
+          <div className="border-t border-slate-200">
+            {/* Toolbar de Filtros e Escopo dos Requerentes */}
+            <div className="px-4 py-3 bg-white border-b border-slate-100 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+                <div className="relative flex-1 min-w-[220px] max-w-sm">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={requesterSearch}
+                    onChange={(e) => {
+                      setRequesterSearch(e.target.value);
+                      setVisibleRequesterLimit(48);
+                    }}
+                    placeholder="Buscar requerente, CNPJ/CPF, edificação ou município..."
+                    className="w-full pl-8 pr-7 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                  />
+                  {requesterSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setRequesterSearch('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      aria-label="Limpar busca de requerentes"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <select
+                  value={requesterFilterMode}
+                  onChange={(e) => {
+                    setRequesterFilterMode(e.target.value as typeof requesterFilterMode);
+                    setVisibleRequesterLimit(48);
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                  aria-label="Filtrar perfis de requerentes"
+                >
+                  <option value="todos">Todos os perfis ({requesterGroups.length})</option>
+                  <option value="com_documento">Somente com CNPJ/CPF ({withDocCount})</option>
+                  <option value="multi_processos">Com 2+ processos ({multiProcessCount})</option>
+                  <option value="com_pendencias">Com processos em tramitação</option>
+                  <option value="com_vencidos">Com prazo vencido</option>
+                </select>
+
+                <select
+                  value={requesterSortMode}
+                  onChange={(e) => setRequesterSortMode(e.target.value as typeof requesterSortMode)}
+                  className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                  aria-label="Ordenar perfis de requerentes"
+                >
+                  <option value="mais_processos">Ordenar: Mais processos</option>
+                  <option value="nome">Ordenar: Nome (A–Z)</option>
+                  <option value="mais_vencidos">Ordenar: Mais vencidos</option>
+                  <option value="mais_recente">Ordenar: Entrada mais recente</option>
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer select-none px-2 py-1 rounded-md hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={groupBranchesByRoot}
+                    onChange={(e) => setGroupBranchesByRoot(e.target.checked)}
+                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span>Agrupar matriz + filiais (raiz CNPJ)</span>
+                </label>
+
+                {selectedYear && selectedYear !== 'TODOS' && onEnsureAllYearsLoaded && (
+                  <button
+                    type="button"
+                    onClick={handleToggleIncludeAllYears}
+                    disabled={isLoadingAllYears}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                      includeAllYearsInRequesters
+                        ? 'bg-indigo-700 text-white border-indigo-800 shadow-2xs'
+                        : 'bg-white hover:bg-indigo-50 text-indigo-800 border-indigo-200'
+                    }`}
+                    title="Carrega processos de 2023, 2024, 2025, 2026+ para reagrupar o histórico completo por CNPJ/CPF"
+                  >
+                    {isLoadingAllYears ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Layers className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {includeAllYearsInRequesters
+                        ? 'Todos os Anos Ativo (2023+)'
+                        : `Incluir Todos os Anos (atual: ${selectedYear})`}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>
+                Exibindo <strong className="text-slate-800 tabular-nums">{filteredRequesterGroups.length}</strong>{' '}
+                perfil(is) reagrupado(s) a partir de{' '}
+                <strong className="text-slate-800 tabular-nums">{requesterSourceRecords.length}</strong>{' '}
+                processo(s)
+                {includeAllYearsInRequesters
+                  ? ' (histórico consolidado de todos os exercícios)'
+                  : selectedYear && selectedYear !== 'TODOS'
+                    ? ` (exercício ${selectedYear} · filtros ativos)`
+                    : ' (todos os exercícios)'}
+              </span>
+            </div>
+
+            {visibleRequesterGroups.length > 0 ? (
+              <div className="p-4 space-y-4 bg-slate-50/30">
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                  {visibleRequesterGroups.map((group) => (
+                    <button
+                      key={group.key}
+                      type="button"
+                      onClick={() => setSelectedRequesterKey(group.key)}
+                      className="group text-left bg-white hover:bg-indigo-50/30 border border-slate-200 hover:border-indigo-300 rounded-xl p-3.5 shadow-2xs hover:shadow-sm transition-all flex flex-col justify-between gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 text-[11px] font-mono font-bold rounded border ${
+                              group.docType === 'NONE'
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : 'bg-slate-100 text-slate-800 border-slate-200'
+                            }`}
+                          >
+                            {group.docFormatted}
+                          </span>
+                          <span className="inline-flex items-center px-2 py-0.5 text-xs font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 rounded-md tabular-nums shrink-0">
+                            {group.stats.total}{' '}
+                            {group.stats.total === 1 ? 'processo' : 'processos'}
+                          </span>
+                        </div>
+
+                        <div>
+                          <h3 className="text-xs sm:text-sm font-bold text-slate-900 group-hover:text-indigo-900 line-clamp-2 leading-snug">
+                            {group.displayName}
+                          </h3>
+                          {group.edificacoes.length > 1 && (
+                            <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
+                              {group.edificacoes.length} unidades/edificações ·{' '}
+                              {group.edificacoes.slice(0, 2).join(', ')}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold tabular-nums">
+                          {group.stats.emTramitacao > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200">
+                              {group.stats.emTramitacao} em tramitação
+                            </span>
+                          )}
+                          {group.stats.vencidos > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-red-50 text-red-700 border border-red-200">
+                              {group.stats.vencidos} vencido(s)
+                            </span>
+                          )}
+                          {group.stats.prontos > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              {group.stats.prontos} pronto(s)
+                            </span>
+                          )}
+                          {group.stats.arquivados > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
+                              {group.stats.arquivados} arquivado(s)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <span className="truncate">
+                          {group.years.length > 0 ? `Anos: ${group.years.join(', ')}` : ''}
+                          {group.municipios.length > 0
+                            ? ` · ${group.municipios.slice(0, 2).join(', ')}`
+                            : ''}
+                        </span>
+                        <span className="inline-flex items-center gap-0.5 font-semibold text-indigo-700 group-hover:translate-x-0.5 transition-transform shrink-0">
+                          <span>Abrir ambiente</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                {filteredRequesterGroups.length > visibleRequesterLimit && (
+                  <div className="flex items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleRequesterLimit((prev) => prev + 48)}
+                      className="px-4 py-2 text-xs font-semibold text-indigo-800 bg-white hover:bg-indigo-50 border border-indigo-200 rounded-lg shadow-2xs transition-colors cursor-pointer"
+                    >
+                      Mostrar mais 48 perfis (restam{' '}
+                      {filteredRequesterGroups.length - visibleRequesterLimit})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisibleRequesterLimit(filteredRequesterGroups.length)}
+                      className="px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                    >
+                      Mostrar todos ({filteredRequesterGroups.length})
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="py-10 px-4 text-center text-xs text-slate-500">
+                Nenhum requerente encontrado para os filtros aplicados neste painel.
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {selectedRequesterGroup && (
+        <RequesterProfileModal
+          group={selectedRequesterGroup}
+          allGroups={requesterGroups}
+          allNotifications={
+            allYearsNotifications && allYearsNotifications.length > 0
+              ? allYearsNotifications
+              : allNotifications && allNotifications.length > 0
+                ? allNotifications
+                : notifications
+          }
+          onClose={() => setSelectedRequesterKey(null)}
+          onSelectGroup={(nextGroup) => setSelectedRequesterKey(nextGroup.key)}
+          onEdit={onEdit}
+          onDelete={onDelete}
+          onAddQuickNote={onAddQuickNote}
+          onPrintSingle={onPrintSingle}
+          onUpdateLocalizacao={onUpdateLocalizacao}
+          onUpdateNotification={onUpdateNotification}
+          onLocateInMainTable={handleNavigateToProcess}
+        />
+      )}
     </div>
   );
 });

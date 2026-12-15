@@ -379,7 +379,8 @@ function isEmptyOrPlaceholder(val?: string | null): boolean {
   const clean = cleanStr(val)
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .toUpperCase();
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
   return (
     !clean ||
     clean === '-' ||
@@ -387,10 +388,14 @@ function isEmptyOrPlaceholder(val?: string | null): boolean {
     clean === 'S/N' ||
     clean === 'NAO' ||
     clean === 'NAO INFORMADO' ||
+    clean === 'SEM INFORMACAO' ||
     clean === 'SEM ENDERECO' ||
     clean === 'SEM REQUERENTE' ||
+    clean === 'REQUERENTE DGST' ||
     clean === 'A DEFINIR' ||
-    clean === 'NAO IDENTIFICADO'
+    clean === 'A INFORMAR' ||
+    clean === 'NAO IDENTIFICADO' ||
+    /^PROCESSO\s*N[O°º]?\s*\d+$/.test(clean)
   );
 }
 
@@ -1399,7 +1404,11 @@ export function mergeParsedDgstPayloads(
         ? incoming.daemRetificado
         : base.daemRetificado || incoming.daemRetificado,
     cpfCnpj: incoming.cpfCnpj || base.cpfCnpj,
-    nomeEmpresarial: incoming.nomeEmpresarial || base.nomeEmpresarial,
+    nomeEmpresarial: !isEmptyOrPlaceholder(incoming.nomeEmpresarial)
+      ? incoming.nomeEmpresarial
+      : !isEmptyOrPlaceholder(base.nomeEmpresarial)
+      ? base.nomeEmpresarial
+      : incoming.nomeEmpresarial || base.nomeEmpresarial,
     tipoSolicitacao: incoming.tipoSolicitacao || base.tipoSolicitacao,
     tipoProcessoNormalizado: incoming.tipoProcessoNormalizado || base.tipoProcessoNormalizado,
     finalidade: incoming.finalidade || base.finalidade,
@@ -1543,8 +1552,10 @@ export function mergeDgstIntoNotification(
 
   // 2. Requerente / Edificação / CPF-CNPJ / OBM / Origem
   // PDFs de relatório do DGST (JasperReports) podem truncar o Requerente/Nome por largura de coluna.
-  // Por isso: (a) um nome completo já salvo nunca é substituído por uma versão vinda apenas de PDF;
-  // (b) se o registro atual veio de PDF e chegar a tela completa do DGST, o nome completo atualiza o truncado.
+  // Por isso: (a) se o registro atual estiver vazio ou com nome temporário (ex: "Requerente DGST"),
+  // qualquer importação com nome válido (incluindo relatório PDF) preenche o requerente;
+  // (b) um nome real já salvo nunca é substituído por uma versão vinda apenas de PDF;
+  // (c) se o nome atual veio de PDF e chegar a tela completa do DGST, o nome completo atualiza o truncado.
   const incomingIsFromPdfOnly =
     parsed.blocosDetectados.length > 0 &&
     parsed.blocosDetectados.every((b) => b === 'pdf_relatorio' || b === 'pdf_documento');
@@ -1552,45 +1563,49 @@ export function mergeDgstIntoNotification(
     Boolean(prevDgst.nomePossivelmenteTruncadoPdf) ||
     Boolean(
       prevDgst.blocosRecebidos?.length &&
-        prevDgst.blocosRecebidos.every((b) => b === 'pdf_relatorio' || b === 'pdf_documento')
+        prevDgst.blocosRecebidos.every(
+          (b) => b === 'pdf_relatorio' || b === 'pdf_documento' || b === 'processos_lista'
+        )
     );
   const existingReqClean = cleanStr(existing.requerente);
   const incomingReqClean = cleanStr(parsed.nomeEmpresarial);
-  const existingReqNorm = existingReqClean
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toUpperCase();
-  const incomingReqNorm = incomingReqClean
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toUpperCase();
+  const existingReqIsPlaceholder = isEmptyOrPlaceholder(existing.requerente);
+  const hasValidIncomingReq = Boolean(incomingReqClean) && !isEmptyOrPlaceholder(incomingReqClean);
+  const normalizeNameCmp = (s: string) =>
+    s
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .replace(/\s+/g, ' ');
+  const existingReqNorm = normalizeNameCmp(existingReqClean);
+  const incomingReqNorm = normalizeNameCmp(incomingReqClean);
+  const shouldFillPlaceholderReq = hasValidIncomingReq && existingReqIsPlaceholder;
   const shouldUpgradeTruncatedReq =
-    Boolean(incomingReqClean) &&
+    hasValidIncomingReq &&
     !incomingIsFromPdfOnly &&
-    (isEmptyOrPlaceholder(existing.requerente) ||
-      (existingWasFromPdfOnly && incomingReqClean.length > existingReqClean.length) ||
+    ((existingWasFromPdfOnly && incomingReqClean.length > existingReqClean.length) ||
       (Boolean(existingReqNorm) &&
         incomingReqNorm.startsWith(existingReqNorm) &&
         incomingReqNorm.length > existingReqNorm.length));
+  const shouldUpdateRequerente = shouldFillPlaceholderReq || shouldUpgradeTruncatedReq;
 
-  const nextRequerente = shouldUpgradeTruncatedReq
+  const nextRequerente = shouldUpdateRequerente
     ? incomingReqClean
-    : existing.requerente || existing.edificacao || incomingReqClean;
+    : existing.requerente || existing.edificacao || (hasValidIncomingReq ? incomingReqClean : '');
 
   const existingEdifClean = cleanStr(existing.edificacao);
+  const existingEdifNorm = normalizeNameCmp(existingEdifClean);
   const shouldUpgradeEdificacao =
-    Boolean(incomingReqClean) &&
-    !incomingIsFromPdfOnly &&
+    hasValidIncomingReq &&
     (isEmptyOrPlaceholder(existing.edificacao) ||
-      (shouldUpgradeTruncatedReq &&
-        (!existingEdifClean || existingEdifClean === existingReqClean)));
+      (shouldUpdateRequerente && (!existingEdifClean || existingEdifNorm === existingReqNorm)));
   const nextEdificacao = shouldUpgradeEdificacao
     ? incomingReqClean
     : existing.edificacao || nextRequerente;
 
-  if (nextRequerente !== existing.requerente && incomingReqClean) {
+  if (nextRequerente !== existing.requerente && hasValidIncomingReq) {
     changes.push(
-      isEmptyOrPlaceholder(existing.requerente)
+      existingReqIsPlaceholder
         ? 'Requerente preenchido'
         : 'Requerente completado (DGST)'
     );
@@ -1608,8 +1623,11 @@ export function mergeDgstIntoNotification(
 
   const prevPropDoc = (existing.proprietario?.cpfOuCnpj || '').replace(/[^\d]/g, '');
   const prevPropName = cleanStr(existing.proprietario?.nomeOuRazaoSocial);
+  const prevPropNameNorm = normalizeNameCmp(prevPropName);
   const nextPropName =
-    shouldUpgradeTruncatedReq && (!prevPropName || prevPropName === existingReqClean)
+    hasValidIncomingReq &&
+    (isEmptyOrPlaceholder(prevPropName) ||
+      (shouldUpdateRequerente && prevPropNameNorm === existingReqNorm))
       ? nextRequerente
       : existing.proprietario?.nomeOuRazaoSocial || nextRequerente || '';
   const nextProprietario = {
@@ -1679,26 +1697,81 @@ export function mergeDgstIntoNotification(
     parsed.dataEntregaBR
   );
 
-  const nextEntradaSST =
-    !isEmptyOrPlaceholder(prevDet.entradaSST)
-      ? prevDet.entradaSST
-      : parsed.dataEntradaBR || formatDateBR(existing.dataEntrada || existing.dataExpedicao);
+  const prevEntradaRaw = !isEmptyOrPlaceholder(prevDet.entradaSST)
+    ? prevDet.entradaSST
+    : existing.dataEntrada || existing.dataExpedicao || '';
+  const prevEntradaISO = normalizeToISODate(prevEntradaRaw);
+  const incomingEntradaISO = parsed.dataEntradaISO || normalizeToISODate(parsed.dataEntradaBR);
+  const processYearRef = parsed.ano || getRecordYear(existing);
+  const refProntoISO = normalizeToISODate(parsed.dataProntoBR || prevDet.dataPronto);
+  const refEntregueISO = normalizeToISODate(parsed.dataEntregaBR || prevDet.dataEntregue);
+
+  const createdDateCandidates = new Set<string>();
+  const criadoIso = normalizeToISODate(existing.criadoEm);
+  if (criadoIso) createdDateCandidates.add(criadoIso);
+  const createLog = (existing.historico || []).find((h) => h?.id?.startsWith('log-create-dgst-'));
+  const createLogIso = createLog?.data ? normalizeToISODate(createLog.data) : '';
+  if (createLogIso) createdDateCandidates.add(createLogIso);
+
+  const createdFromLista =
+    Boolean(prevDgst.blocosRecebidos?.includes('processos_lista')) ||
+    Boolean(createLog && /Lista de Processos/i.test(createLog.detalhes || ''));
+  const prevEntradaMatchesCreation = Boolean(prevEntradaISO) && createdDateCandidates.has(prevEntradaISO);
+  const prevEntradaAfterProcessYear =
+    Boolean(prevEntradaISO && processYearRef && /^\d{4}$/.test(processYearRef)) &&
+    prevEntradaISO.slice(0, 4) > processYearRef &&
+    incomingEntradaISO.slice(0, 4) <= processYearRef;
+  const prevEntradaAfterMilestone =
+    Boolean(prevEntradaISO) &&
+    ((Boolean(refProntoISO) && prevEntradaISO > refProntoISO && incomingEntradaISO <= refProntoISO) ||
+      (Boolean(refEntregueISO) && prevEntradaISO > refEntregueISO && incomingEntradaISO <= refEntregueISO));
+
+  const prevEntradaWasEmpty = isEmptyOrPlaceholder(prevDet.entradaSST);
+  const shouldReplaceFallbackEntrada =
+    Boolean(parsed.dataEntradaBR && incomingEntradaISO) &&
+    incomingEntradaISO !== prevEntradaISO &&
+    (prevEntradaWasEmpty ||
+      (prevEntradaMatchesCreation &&
+        (createdFromLista || (existing.id.startsWith('dgst_') && incomingEntradaISO < prevEntradaISO))) ||
+      prevEntradaAfterProcessYear ||
+      prevEntradaAfterMilestone);
+
+  const nextEntradaSST = shouldReplaceFallbackEntrada
+    ? parsed.dataEntradaBR
+    : !prevEntradaWasEmpty
+    ? prevDet.entradaSST
+    : parsed.dataEntradaBR || formatDateBR(existing.dataEntrada || existing.dataExpedicao);
   if (parsed.dataEntradaBR && nextEntradaSST !== prevDet.entradaSST) {
-    changes.push(`Entrada SST: ${nextEntradaSST}`);
+    changes.push(
+      prevEntradaWasEmpty
+        ? `Entrada SST: ${nextEntradaSST}`
+        : `Entrada SST corrigida: ${prevDet.entradaSST} → ${nextEntradaSST}`
+    );
   }
 
-  const nextEntradaOBM =
-    !isEmptyOrPlaceholder(prevDet.entradaOBM)
-      ? prevDet.entradaOBM
-      : parsedMilestones.arquivo?.dataBR || nextEntradaSST;
+  const prevEntradaObmISO = normalizeToISODate(prevDet.entradaOBM);
+  const nextEntradaOBM = shouldReplaceFallbackEntrada
+    ? parsedMilestones.arquivo?.dataBR ||
+      (!prevEntradaObmISO || prevEntradaObmISO === prevEntradaISO ? nextEntradaSST : prevDet.entradaOBM)
+    : !isEmptyOrPlaceholder(prevDet.entradaOBM)
+    ? prevDet.entradaOBM
+    : parsedMilestones.arquivo?.dataBR || nextEntradaSST;
 
   const nextEntradaISO =
-    isEmptyOrPlaceholder(prevDet.entradaSST) && parsed.dataEntradaISO
+    shouldReplaceFallbackEntrada && incomingEntradaISO
+      ? incomingEntradaISO
+      : prevEntradaWasEmpty && parsed.dataEntradaISO
       ? parsed.dataEntradaISO
       : existing.dataEntrada ||
         existing.dataExpedicao ||
         parsed.dataEntradaISO ||
         normalizeToISODate(nextEntradaSST);
+
+  const prevExpedicaoISO = normalizeToISODate(existing.dataExpedicao);
+  const nextDataExpedicao =
+    shouldReplaceFallbackEntrada && (!prevExpedicaoISO || prevExpedicaoISO === prevEntradaISO)
+      ? nextEntradaISO
+      : existing.dataExpedicao || nextEntradaISO;
 
   const nextEnvioDivisao =
     !isEmptyOrPlaceholder(prevDet.envioDirDivisao)
@@ -1831,21 +1904,25 @@ export function mergeDgstIntoNotification(
   const entregueISO = normalizeToISODate(nextDataEntregue);
 
   const calcDiasEntrada =
-    prevDet.diasEntrada !== undefined && prevDet.diasEntrada !== ''
+    !shouldReplaceFallbackEntrada && prevDet.diasEntrada !== undefined && prevDet.diasEntrada !== ''
       ? prevDet.diasEntrada
       : entradaSSTISO && entradaOBMISO && entradaSSTISO >= entradaOBMISO
       ? String(diffDaysISO(entradaOBMISO, entradaSSTISO))
       : undefined;
 
   const calcDiasEnvioDivisao =
-    prevDet.diasEnvioDivisao !== undefined && prevDet.diasEnvioDivisao !== ''
+    !shouldReplaceFallbackEntrada &&
+    prevDet.diasEnvioDivisao !== undefined &&
+    prevDet.diasEnvioDivisao !== ''
       ? prevDet.diasEnvioDivisao
       : entradaSSTISO && envioDivISO && envioDivISO >= entradaSSTISO
       ? String(diffDaysISO(entradaSSTISO, envioDivISO))
       : undefined;
 
   const calcDiasAoDiretor =
-    prevDet.diasAoDiretor !== undefined && prevDet.diasAoDiretor !== ''
+    !shouldReplaceFallbackEntrada &&
+    prevDet.diasAoDiretor !== undefined &&
+    prevDet.diasAoDiretor !== ''
       ? prevDet.diasAoDiretor
       : diretorISO && (envioDivISO || entradaSSTISO) && diretorISO >= (envioDivISO || entradaSSTISO)
       ? String(diffDaysISO(envioDivISO || entradaSSTISO, diretorISO))
@@ -1970,9 +2047,9 @@ export function mergeDgstIntoNotification(
           ).slice(0, 4000),
         }
       : {}),
-    ...(!incomingIsFromPdfOnly && incomingReqClean
+    ...(!incomingIsFromPdfOnly && hasValidIncomingReq
       ? { nomePossivelmenteTruncadoPdf: false }
-      : incomingIsFromPdfOnly && isEmptyOrPlaceholder(existing.requerente) && incomingReqClean
+      : incomingIsFromPdfOnly && existingReqIsPlaceholder && hasValidIncomingReq
       ? { nomePossivelmenteTruncadoPdf: true }
       : prevDgst.nomePossivelmenteTruncadoPdf !== undefined
       ? { nomePossivelmenteTruncadoPdf: prevDgst.nomePossivelmenteTruncadoPdf }
@@ -2020,7 +2097,7 @@ export function mergeDgstIntoNotification(
     origem: nextOrigem,
     status: nextStatus,
     obm: nextObm,
-    dataExpedicao: existing.dataExpedicao || nextEntradaISO,
+    dataExpedicao: nextDataExpedicao,
     dataEntrada: nextEntradaISO,
     dataValidade: nextDataValidade,
     dataTramite: nextDataValidade,
@@ -2186,9 +2263,11 @@ export function buildNewNotificationFromDgst(
     ...(parsed.pdfTexto || parsed.textoSelecionado
       ? { pdfTextoResumo: (parsed.pdfTexto || parsed.textoSelecionado || '').slice(0, 4000) }
       : {}),
-    ...(parsed.nomeEmpresarial &&
+    ...(!isEmptyOrPlaceholder(parsed.nomeEmpresarial) &&
     parsed.blocosDetectados.length > 0 &&
-    parsed.blocosDetectados.every((b) => b === 'pdf_relatorio' || b === 'pdf_documento')
+    parsed.blocosDetectados.every(
+      (b) => b === 'pdf_relatorio' || b === 'pdf_documento' || b === 'processos_lista'
+    )
       ? { nomePossivelmenteTruncadoPdf: true }
       : {}),
     blocosRecebidos: parsed.blocosDetectados,
@@ -2196,7 +2275,9 @@ export function buildNewNotificationFromDgst(
   };
 
   const docId = `dgst_${anoFinal}_${numeroFinal || Date.now()}`;
-  const reqNome = parsed.nomeEmpresarial || 'Requerente DGST';
+  const reqNome = !isEmptyOrPlaceholder(parsed.nomeEmpresarial)
+    ? cleanStr(parsed.nomeEmpresarial)
+    : 'Requerente DGST';
 
   return {
     id: docId,
@@ -3535,6 +3616,11 @@ export function generateTampermonkeyUserscript(appBaseUrl: string): string {
         btn.style.backgroundColor = '#1e293b';
         btn.innerText = '⏳ Enviando ao App SST...';
 
+        const payloadEnvio =
+            Array.isArray(dados.processos) && dados.processos.length > 1
+                ? Object.assign({}, dados, { pdf_texto: undefined, processos_detectados: undefined })
+                : dados;
+
         GM_xmlhttpRequest({
             method: 'POST',
             url: SST_APP_URL + '/api/dgst/ingest',
@@ -3544,9 +3630,9 @@ export function generateTampermonkeyUserscript(appBaseUrl: string): string {
             },
             data: JSON.stringify({
                 source: 'tampermonkey-v18.2',
-                payload: dados,
+                payload: payloadEnvio,
             }),
-            timeout: 15000,
+            timeout: 60000,
             onload: function (resp) {
                 btn.disabled = false;
                 try {

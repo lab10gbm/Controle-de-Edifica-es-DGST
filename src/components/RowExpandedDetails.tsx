@@ -62,6 +62,7 @@ import {
 
 interface RowExpandedDetailsProps {
   notification: BuildingNotification;
+  isHydrating?: boolean;
   onEdit: (notification: BuildingNotification) => void;
   onAddQuickNote: (id: string, noteText: string, author: string) => void;
   onPrintSingle: (notification: BuildingNotification) => void;
@@ -72,6 +73,7 @@ interface RowExpandedDetailsProps {
 
 export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
   notification,
+  isHydrating = false,
   onEdit,
   onAddQuickNote,
   onPrintSingle,
@@ -636,7 +638,9 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
               <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
                 activeTab === 'historico' ? 'bg-blue-800 text-white' : 'bg-slate-200 text-slate-800'
               }`}>
-                {listaBilhetes.length > 0 ? listaBilhetes.length : notification.historico.length}
+                {listaBilhetes.length > 0
+                  ? listaBilhetes.length
+                  : Math.max(notification.historico.length, notification.totalHistorico ?? 0)}
               </span>
             </button>
             <button
@@ -2081,7 +2085,12 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
                   </span>
                 </div>
 
-                {(notification.historico || []).length > 0 ? (
+                {isHydrating ? (
+                  <div className="flex items-center gap-2 py-4 text-xs text-slate-600">
+                    <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                    <span>Carregando histórico e dossiê completo do Firestore...</span>
+                  </div>
+                ) : (notification.historico || []).length > 0 ? (
                   <div className="relative pl-6 space-y-4 before:content-[''] before:absolute before:left-2.5 before:top-2 before:bottom-2 before:w-0.5 before:bg-slate-200">
                     {(notification.historico || []).map((log, idx) => (
                       <div key={`${log.id}-${idx}`} className="relative group">
@@ -2204,7 +2213,12 @@ export const RowExpandedDetails: React.FC<RowExpandedDetailsProps> = ({
 
         {activeTab === 'dgst' && (
           <div className="space-y-4">
-            {!dgst ? (
+            {isHydrating ? (
+              <div className="bg-white p-6 rounded-xl border border-slate-200 flex items-center justify-center gap-2.5 text-xs sm:text-sm text-slate-600">
+                <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                <span>Carregando histórico e dossiê completo do Firestore...</span>
+              </div>
+            ) : !dgst ? (
               <div className="bg-white p-6 rounded-xl border border-slate-200 text-center space-y-2">
                 <Globe className="w-7 h-7 text-slate-300 mx-auto" />
                 <p className="text-xs sm:text-sm font-semibold text-slate-700">

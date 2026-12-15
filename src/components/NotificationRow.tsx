@@ -19,6 +19,7 @@ interface NotificationRowProps {
   linkInfo?: ProcessLinkInfo;
   onNavigateToProcess?: (target: BuildingNotification) => void;
   isHighlighted?: boolean;
+  isHydrating?: boolean;
 }
 
 const isLocalizacaoContinuacao = (loc?: string) => {
@@ -113,6 +114,7 @@ export const NotificationRow: React.FC<NotificationRowProps> = React.memo(({
   linkInfo,
   onNavigateToProcess,
   isHighlighted = false,
+  isHydrating = false,
 }) => {
   const prazoInfo = calcularPrazoProcesso(notification);
   const urgency = getUrgencyClasses(notification, prazoInfo);
@@ -715,6 +717,7 @@ export const NotificationRow: React.FC<NotificationRowProps> = React.memo(({
           <td colSpan={8} className="p-0">
             <RowExpandedDetails
               notification={notification}
+              isHydrating={isHydrating}
               onEdit={onEdit}
               onAddQuickNote={onAddQuickNote}
               onPrintSingle={onPrintSingle}

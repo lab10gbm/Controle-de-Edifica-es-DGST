@@ -1,0 +1,78 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "processos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "scope", "order": "ASCENDING" },
+        { "fieldPath": "anoExercicio", "order": "ASCENDING" },
+        { "fieldPath": "numero", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "processos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "scope", "order": "ASCENDING" },
+        { "fieldPath": "anoExercicio", "order": "ASCENDING" },
+        { "fieldPath": "dataEntradaISO", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "processos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "scope", "order": "ASCENDING" },
+        { "fieldPath": "tokensBusca", "arrayConfig": "CONTAINS" },
+        { "fieldPath": "anoExercicio", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "processos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "scope", "order": "ASCENDING" },
+        { "fieldPath": "processoNormalizado", "order": "ASCENDING" },
+        { "fieldPath": "anoExercicio", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "fiscalizacoes",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "scope", "order": "ASCENDING" },
+        { "fieldPath": "anoExpedicao", "order": "ASCENDING" },
+        { "fieldPath": "codigo", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "fiscalizacoes",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "scope", "order": "ASCENDING" },
+        { "fieldPath": "tokensBusca", "arrayConfig": "CONTAINS" },
+        { "fieldPath": "anoExpedicao", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "minutas",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "scope", "order": "ASCENDING" },
+        { "fieldPath": "tipoMinuta", "order": "ASCENDING" },
+        { "fieldPath": "arquivado", "order": "ASCENDING" },
+        { "fieldPath": "ordem", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "modelos",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "scope", "order": "ASCENDING" },
+        { "fieldPath": "origemModulo", "order": "ASCENDING" },
+        { "fieldPath": "ordem", "order": "ASCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

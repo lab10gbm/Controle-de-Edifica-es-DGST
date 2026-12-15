@@ -2,10 +2,13 @@ import { User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
+  getDoc,
   getDocFromServer,
   getDocs,
   getDocsFromServer,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -21,9 +24,25 @@ import {
   BilheteItem,
   BuildingNotification,
   DgstDossierData,
+  DgstResumoData,
   DocumentType,
+  ResumoAnualKPI,
   SSTProcessDetails,
 } from '../types';
+import {
+  buildProcessoSearchTokens,
+  clampUtf8,
+  dedupeNotificationsPreferV2,
+  extractDgstResumoFromDossier,
+  extractDigits,
+  extractQuerySearchToken,
+  extractYear2014Plus,
+  hasHeavyDgstDossier,
+  isDualReadEnabled,
+  mergeV2PartsToNotification,
+  normalizeProcessoString,
+  normalizeToISODateSafe,
+} from '../utils/v2Mapping';
 
 export const WORKSPACE_ID = 'sst_10gbm';
 export const DEFAULT_OPERATOR_UID = 'sst_10gbm_direto';
@@ -53,21 +72,7 @@ export function sanitizeDocId(rawId: string | undefined | null): string {
 }
 
 function clampStr(val: unknown, maxLen: number): string {
-  if (val === null || val === undefined) return '';
-  const s = String(val);
-  return s.length > maxLen ? s.slice(0, maxLen) : s;
-}
-
-function clampUtf8Str(val: unknown, maxBytes: number): string {
-  if (val === null || val === undefined) return '';
-  let s = String(val);
-  if (s.length > maxBytes) s = s.slice(0, maxBytes);
-  const enc = new TextEncoder();
-  while (s.length > 0 && enc.encode(s).length > maxBytes) {
-    const excess = enc.encode(s).length - maxBytes;
-    s = s.slice(0, Math.max(0, s.length - Math.max(1, Math.ceil(excess / 2))));
-  }
-  return s;
+  return clampUtf8(val, maxLen);
 }
 
 function clampStrOrNumber(val: unknown, maxLen: number): string | number {
@@ -81,10 +86,10 @@ export function extractYearFromDateString(dateStr?: string | null): string | nul
   const isoMatch = s.match(/^(\d{4})-\d{2}-\d{2}/);
   if (isoMatch) return isoMatch[1];
 
-  const brFullMatch = s.match(/^\d{1,2}[\/\.-]\d{1,2}[\/\.-](\d{4})$/);
+  const brFullMatch = s.match(/^\d{1,2}[\/.-]\d{1,2}[\/.-](\d{4})$/);
   if (brFullMatch) return brFullMatch[1];
 
-  const brShortMatch = s.match(/^\d{1,2}[\/\.-]\d{1,2}[\/\.-](\d{2})$/);
+  const brShortMatch = s.match(/^\d{1,2}[\/.-]\d{1,2}[\/.-](\d{2})$/);
   if (brShortMatch) return `20${brShortMatch[1]}`;
 
   return null;
@@ -94,27 +99,15 @@ export function inferAnoExercicio(
   record: Partial<BuildingNotification>,
   fallbackYear?: string
 ): string {
-  if (record.anoExercicio && /^\d{4}$/.test(record.anoExercicio)) {
-    return record.anoExercicio;
-  }
+  return extractYear2014Plus(record, fallbackYear);
+}
 
-  const fromDetails = extractYearFromDateString(record.detalhesSST?.entradaSST);
-  if (fromDetails) return fromDetails;
-
-  const fromEntrada = extractYearFromDateString(record.dataEntrada);
-  if (fromEntrada) return fromEntrada;
-
-  const fromExpedicao = extractYearFromDateString(record.dataExpedicao);
-  if (fromExpedicao) return fromExpedicao;
-
-  const fromCreated = extractYearFromDateString(record.criadoEm);
-  if (fromCreated) return fromCreated;
-
-  if (fallbackYear && /^\d{4}$/.test(fallbackYear)) {
-    return fallbackYear;
-  }
-
-  return String(new Date().getFullYear());
+function isFirestoreTimestampLike(val: unknown): boolean {
+  return Boolean(
+    val &&
+      typeof val === 'object' &&
+      typeof (val as { toMillis?: unknown }).toMillis === 'function'
+  );
 }
 
 function sanitizeBilhetesList(list?: BilheteItem[]): BilheteItem[] {
@@ -191,9 +184,9 @@ function sanitizeDetalhesSST(raw?: SSTProcessDetails): Record<string, unknown> {
     'diasUltimoBilhete',
   ];
 
-  for (const [key, limit] of strLimits) {
+  for (const [key, limitLen] of strLimits) {
     if (det[key] !== undefined && det[key] !== null) {
-      const clamped = clampStr(det[key], limit);
+      const clamped = clampStr(det[key], limitLen);
       if (clamped.length > 0) {
         result[key] = clamped;
       }
@@ -216,7 +209,10 @@ function sanitizeDetalhesSST(raw?: SSTProcessDetails): Record<string, unknown> {
   return result;
 }
 
-function sanitizeDadosDgst(raw?: DgstDossierData): Record<string, unknown> | undefined {
+function sanitizeDadosDgstForSubcollection(
+  raw: DgstDossierData | undefined,
+  processoId: string
+): Record<string, unknown> | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const result: Record<string, unknown> = {};
 
@@ -233,19 +229,19 @@ function sanitizeDadosDgst(raw?: DgstDossierData): Record<string, unknown> | und
     ['dataVistoria', 40],
     ['tipoDocumentoGerado', 160],
     ['statusPortal', 120],
-    ['parecerTexto', 2000],
-    ['justificativaTexto', 2000],
-    ['bilheteTexto', 2000],
+    ['parecerTexto', 4000],
+    ['justificativaTexto', 4000],
+    ['bilheteTexto', 4000],
     ['pdfUrl', 600],
     ['pdfTitulo', 240],
-    ['pdfTextoResumo', 4000],
+    ['pdfTextoResumo', 8000],
     ['ultimaSincronizacao', 64],
   ];
 
-  for (const [key, limit] of strLimits) {
+  for (const [key, limitLen] of strLimits) {
     const val = raw[key];
     if (typeof val === 'string') {
-      const clamped = clampUtf8Str(val.trim(), limit);
+      const clamped = clampUtf8(val.trim(), limitLen);
       if (clamped.length > 0) {
         result[key] = clamped;
       }
@@ -283,7 +279,18 @@ function sanitizeDadosDgst(raw?: DgstDossierData): Record<string, unknown> | und
     }
   }
 
-  return Object.keys(result).length > 0 ? result : undefined;
+  if (Object.keys(result).length === 0) return undefined;
+
+  return {
+    id: 'dgst',
+    scope: WORKSPACE_ID,
+    processoId,
+    ...result,
+  };
+}
+
+function sanitizeDgstResumoMap(raw?: DgstDossierData | DgstResumoData): DgstResumoData | undefined {
+  return extractDgstResumoFromDossier(raw);
 }
 
 function sanitizeEndereco(raw?: BuildingNotification['endereco']): Record<string, string> {
@@ -330,10 +337,10 @@ function sanitizeExigencias(raw?: string[]): string[] {
     .filter((item) => item.length > 0);
 }
 
-function sanitizeHistorico(raw?: AuditLog[]): AuditLog[] {
+export function sanitizeHistoricoArray(raw?: AuditLog[]): AuditLog[] {
   if (!Array.isArray(raw)) return [];
-  return raw.slice(0, 150).map((h, idx) => ({
-    id: clampStr(h?.id || `log-${idx + 1}`, 120),
+  return raw.slice(0, 500).map((h, idx) => ({
+    id: sanitizeDocId(h?.id || `log-${idx + 1}`),
     data: clampStr(h?.data || '', 40),
     autor: clampStr(h?.autor || 'Operador', 120),
     acao: clampStr(h?.acao || 'Registro', 120),
@@ -341,9 +348,37 @@ function sanitizeHistorico(raw?: AuditLog[]): AuditLog[] {
   }));
 }
 
-function buildUpdatableNotificationFields(
+function buildHistoricoItemPayload(
+  item: AuditLog,
+  processoId: string,
+  ordem: number
+): { docId: string; payload: Record<string, unknown> } {
+  const docId = sanitizeDocId(item.id || `log-${ordem + 1}`);
+  const dataStr = clampStr(item.data || '', 40);
+  const dataISO = normalizeToISODateSafe(dataStr);
+  const payload: Record<string, unknown> = {
+    id: docId,
+    scope: WORKSPACE_ID,
+    processoId,
+    data: dataStr,
+    ...(dataISO ? { dataISO } : {}),
+    autor: clampStr(item.autor || 'Operador', 120),
+    acao: clampStr(item.acao || 'Registro', 120),
+    detalhes: clampStr(item.detalhes || '', 1000),
+    ordem: Math.max(0, ordem),
+  };
+  return { docId, payload };
+}
+
+export function buildProcessoV2SummaryFields(
   record: BuildingNotification,
-  nowISO: string
+  targetYear: string,
+  nowISO: string,
+  overrides?: {
+    totalHistorico?: number;
+    temDossieDgst?: boolean;
+    dgstResumo?: DgstResumoData;
+  }
 ): Record<string, unknown> {
   const docType: DocumentType = VALID_DOCUMENT_TYPES.includes(record.tipoDocumento)
     ? record.tipoDocumento
@@ -353,21 +388,74 @@ function buildUpdatableNotificationFields(
     ? Math.max(0, Number(record.numero))
     : 0;
 
+  const dataExpedicao = clampStr(record.dataExpedicao || '', 40);
+  const dataEntrada = clampStr(record.dataEntrada || record.dataExpedicao || '', 40);
+  const dataEntradaISO = normalizeToISODateSafe(
+    record.detalhesSST?.entradaSST || dataEntrada || dataExpedicao
+  );
+  const dataValidade = record.dataValidade ? clampStr(record.dataValidade, 40) : null;
+  const dataTramite = record.dataTramite ? clampStr(record.dataTramite, 40) : null;
+  const dataTramiteISO = normalizeToISODateSafe(dataTramite || dataValidade);
+
+  const reqCpf = record.requerenteCpfCnpj ? String(record.requerenteCpfCnpj).trim() : '';
+  const cpfCnpjLimpo = clampStr(
+    extractDigits(reqCpf || record.proprietario?.cpfOuCnpj || record.cpfCnpjLimpo),
+    20
+  );
+
+  const processoNormalizado = normalizeProcessoString(
+    record.processo,
+    numeroLimpo,
+    record.detalhesSST?.codigo,
+    targetYear
+  );
+
+  const dgstResumo =
+    overrides?.dgstResumo ??
+    sanitizeDgstResumoMap(record.dadosDgst || record.dgstResumo);
+
+  const temDossieDgst =
+    overrides?.temDossieDgst ??
+    (Boolean(record.temDossieDgst) || hasHeavyDgstDossier(record.dadosDgst));
+
+  const totalHistorico =
+    typeof overrides?.totalHistorico === 'number'
+      ? Math.max(0, Math.min(5000, overrides.totalHistorico))
+      : Array.isArray(record.historico) && record._hydrated !== false
+        ? Math.min(5000, record.historico.length)
+        : Math.max(0, Math.min(5000, record.totalHistorico ?? (record.historico?.length || 0)));
+
+  const tokensBusca = buildProcessoSearchTokens(
+    {
+      ...record,
+      anoExercicio: targetYear,
+      cpfCnpjLimpo,
+      dgstResumo,
+    },
+    targetYear
+  );
+
   const result: Record<string, unknown> = {
+    schemaVersion: 2,
+    anoExercicio: targetYear,
     numero: numeroLimpo,
     processo: clampStr(record.processo || '', 64),
+    processoNormalizado: clampStr(processoNormalizado, 64),
     codigoDocumento: clampStr(record.codigoDocumento || 'S/N', 120),
     edificacao: clampStr(record.edificacao || record.requerente || '', 300),
     requerente: clampStr(record.requerente || record.edificacao || '', 300),
+    cpfCnpjLimpo,
     tipoProcesso: clampStr(record.tipoProcesso || '', 120),
     origem: clampStr(record.origem || '', 160),
     status: clampStr(record.status || 'EM ANÁLISE', 120),
     tipoDocumento: docType,
     obm: clampStr(record.obm || '', 160),
-    dataExpedicao: clampStr(record.dataExpedicao || '', 40),
-    dataEntrada: clampStr(record.dataEntrada || record.dataExpedicao || '', 40),
-    dataValidade: record.dataValidade ? clampStr(record.dataValidade, 40) : null,
-    dataTramite: record.dataTramite ? clampStr(record.dataTramite, 40) : null,
+    dataExpedicao,
+    dataEntrada,
+    dataEntradaISO,
+    dataValidade,
+    dataTramite,
+    dataTramiteISO: dataTramiteISO || null,
     oculto: Boolean(record.oculto),
     detalhesSST: sanitizeDetalhesSST(record.detalhesSST),
     endereco: sanitizeEndereco(record.endereco),
@@ -377,23 +465,27 @@ function buildUpdatableNotificationFields(
     processoAdministrativo: clampStr(record.processoAdministrativo || '', 120),
     exigencias: sanitizeExigencias(record.exigencias),
     observacoes: clampStr(record.observacoes || '', 4000),
-    historico: sanitizeHistorico(record.historico),
+    tokensBusca,
+    temDossieDgst,
+    totalHistorico,
     atualizadoEm: clampStr(record.atualizadoEm || nowISO, 64),
   };
 
-  if (record.requerenteCpfCnpj && String(record.requerenteCpfCnpj).trim().length > 0) {
-    result.requerenteCpfCnpj = clampStr(String(record.requerenteCpfCnpj).trim(), 32);
+  if (reqCpf.length > 0) {
+    result.requerenteCpfCnpj = clampStr(reqCpf, 32);
   }
-
-  const sanitizedDgst = sanitizeDadosDgst(record.dadosDgst);
-  if (sanitizedDgst) {
-    result.dadosDgst = sanitizedDgst;
+  if (dgstResumo && Object.keys(dgstResumo).length > 0) {
+    result.dgstResumo = dgstResumo;
   }
 
   return result;
 }
 
-function fromFirestoreDoc(data: Record<string, any>, docId: string, yearId: string): BuildingNotification {
+function fromFirestoreDocV1(
+  data: Record<string, any>,
+  docId: string,
+  yearId: string
+): BuildingNotification {
   return {
     id: docId,
     scope: typeof data.scope === 'string' ? data.scope : WORKSPACE_ID,
@@ -432,6 +524,76 @@ function fromFirestoreDoc(data: Record<string, any>, docId: string, yearId: stri
     exigencias: Array.isArray(data.exigencias) ? data.exigencias : [],
     observacoes: data.observacoes || '',
     historico: Array.isArray(data.historico) ? data.historico : [],
+    schemaVersion: 1,
+    totalHistorico: Array.isArray(data.historico) ? data.historico.length : 0,
+    temDossieDgst: Boolean(data.dadosDgst && typeof data.dadosDgst === 'object'),
+    _hydrated: true,
+    _sourceVersion: 1,
+    criadoEm: data.criadoEm || new Date().toISOString(),
+    atualizadoEm: data.atualizadoEm || new Date().toISOString(),
+  };
+}
+
+export function fromFirestoreProcessoV2Doc(
+  data: Record<string, any>,
+  docId: string
+): BuildingNotification {
+  const yearId =
+    typeof data.anoExercicio === 'string' && /^\d{4}$/.test(data.anoExercicio)
+      ? data.anoExercicio
+      : extractYear2014Plus(data as Partial<BuildingNotification>);
+
+  const dgstResumo: DgstResumoData | undefined =
+    data.dgstResumo && typeof data.dgstResumo === 'object' ? data.dgstResumo : undefined;
+
+  return {
+    id: docId,
+    scope: typeof data.scope === 'string' ? data.scope : WORKSPACE_ID,
+    ownerUid: data.ownerUid,
+    anoExercicio: yearId,
+    numero: typeof data.numero === 'number' ? data.numero : 0,
+    processo: data.processo || undefined,
+    processoNormalizado: data.processoNormalizado || undefined,
+    codigoDocumento: data.codigoDocumento || 'S/N',
+    edificacao: data.edificacao || '',
+    requerente: data.requerente || data.edificacao || '',
+    requerenteCpfCnpj: data.requerenteCpfCnpj || '',
+    cpfCnpjLimpo: data.cpfCnpjLimpo || '',
+    tipoProcesso: data.tipoProcesso || '',
+    origem: data.origem || '',
+    status: data.status || 'EM ANÁLISE',
+    tipoDocumento: (VALID_DOCUMENT_TYPES.includes(data.tipoDocumento)
+      ? data.tipoDocumento
+      : 'Notificação') as DocumentType,
+    obm: data.obm || '',
+    dataExpedicao: data.dataExpedicao || '',
+    dataEntrada: data.dataEntrada || data.dataExpedicao || '',
+    dataEntradaISO: data.dataEntradaISO || undefined,
+    dataValidade: data.dataValidade ?? null,
+    dataTramite: data.dataTramite ?? null,
+    dataTramiteISO: data.dataTramiteISO ?? null,
+    oculto: Boolean(data.oculto),
+    detalhesSST: data.detalhesSST || {},
+    ...(dgstResumo ? { dgstResumo, dadosDgst: { ...dgstResumo } } : {}),
+    endereco: data.endereco || { logradouro: '', numero: '', bairro: '', municipio: '' },
+    proprietario: data.proprietario || {
+      nomeOuRazaoSocial: '',
+      cpfOuCnpj: '',
+      telefone: '',
+      email: '',
+    },
+    fiscalResponsavel: data.fiscalResponsavel || '',
+    matriculaFiscal: data.matriculaFiscal || '',
+    processoAdministrativo: data.processoAdministrativo || undefined,
+    exigencias: Array.isArray(data.exigencias) ? data.exigencias : [],
+    observacoes: data.observacoes || '',
+    historico: [],
+    schemaVersion: 2,
+    tokensBusca: Array.isArray(data.tokensBusca) ? data.tokensBusca : [],
+    temDossieDgst: Boolean(data.temDossieDgst),
+    totalHistorico: typeof data.totalHistorico === 'number' ? data.totalHistorico : 0,
+    _hydrated: false,
+    _sourceVersion: 2,
     criadoEm: data.criadoEm || new Date().toISOString(),
     atualizadoEm: data.atualizadoEm || new Date().toISOString(),
   };
@@ -533,51 +695,213 @@ export async function ensureUserProfile(
 }
 
 let workspaceVerified = false;
+let ensureWorkspacePromise: Promise<void> | null = null;
+const verifiedV2Years = new Set<string>();
+const inFlightV2Years = new Map<string, Promise<void>>();
 
 export async function ensureWorkspaceRoot(): Promise<void> {
   if (workspaceVerified) return;
+  if (ensureWorkspacePromise) return ensureWorkspacePromise;
+
   const wsRef = doc(db, 'workspaces', WORKSPACE_ID);
   const path = `workspaces/${WORKSPACE_ID}`;
-  try {
-    const snap = await getDocFromServer(wsRef);
-    if (!snap.exists()) {
-      await setDoc(wsRef, {
-        id: WORKSPACE_ID,
-        scope: WORKSPACE_ID,
-        nome: 'SST - 10º GBM (Angra dos Reis)',
-        unidade: '10º GBM',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+
+  ensureWorkspacePromise = (async () => {
+    try {
+      const snap = await getDocFromServer(wsRef).catch(() => getDoc(wsRef));
+      if (!snap.exists()) {
+        try {
+          await setDoc(wsRef, {
+            id: WORKSPACE_ID,
+            scope: WORKSPACE_ID,
+            nome: 'SST - 10º GBM (Angra dos Reis)',
+            unidade: '10º GBM',
+            schemaVersion: 2,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (createErr) {
+          const code = (createErr as { code?: string })?.code;
+          const msg = createErr instanceof Error ? createErr.message : String(createErr);
+          if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+            const afterSnap = await getDocFromServer(wsRef).catch(() => null);
+            if (!afterSnap?.exists()) throw createErr;
+          } else {
+            throw createErr;
+          }
+        }
+      }
+      workspaceVerified = true;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    } finally {
+      ensureWorkspacePromise = null;
     }
-    workspaceVerified = true;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  })();
+
+  return ensureWorkspacePromise;
 }
 
-export async function ensureYearBucket(uid: string, yearId: string): Promise<void> {
+export async function ensureYearBucket(_uid: string, yearId: string): Promise<void> {
   if (!/^\d{4}$/.test(yearId)) {
     throw new Error(`Ano de exercício inválido: ${yearId}`);
   }
-  await ensureWorkspaceRoot();
-  const yearRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId);
-  const path = `workspaces/${WORKSPACE_ID}/years/${yearId}`;
-  try {
-    const snap = await getDocFromServer(yearRef);
-    if (!snap.exists()) {
-      if (auth.currentUser && auth.currentUser.uid === uid) {
-        await ensureUserProfile(auth.currentUser);
+  if (verifiedV2Years.has(yearId)) return;
+  const existingPromise = inFlightV2Years.get(yearId);
+  if (existingPromise) return existingPromise;
+
+  const kpiRef = doc(db, 'workspaces', WORKSPACE_ID, 'estatisticasAnuais', yearId);
+  const path = `workspaces/${WORKSPACE_ID}/estatisticasAnuais/${yearId}`;
+
+  const promise = (async () => {
+    try {
+      await ensureWorkspaceRoot();
+      const snap = await getDocFromServer(kpiRef).catch(() => getDoc(kpiRef));
+      if (!snap.exists()) {
+        const nowISO = new Date().toISOString();
+        try {
+          await setDoc(kpiRef, {
+            id: yearId,
+            scope: WORKSPACE_ID,
+            ano: yearId,
+            totalProcessos: 0,
+            totalFiscalizacoes: 0,
+            notificacoesAtivas: 0,
+            autosInfracao: 0,
+            vencidos: 0,
+            encerrados: 0,
+            migradoV2Count: 0,
+            atualizadoEm: nowISO,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (createErr) {
+          const code = (createErr as { code?: string })?.code;
+          const msg = createErr instanceof Error ? createErr.message : String(createErr);
+          if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+            const afterSnap = await getDocFromServer(kpiRef).catch(() => null);
+            if (!afterSnap?.exists()) throw createErr;
+          } else {
+            throw createErr;
+          }
+        }
       }
-      await setDoc(yearRef, {
-        year: yearId,
-        scope: WORKSPACE_ID,
-        ownerUid: uid,
-        label: `Exercício ${yearId}`,
+      verifiedV2Years.add(yearId);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    } finally {
+      inFlightV2Years.delete(yearId);
+    }
+  })();
+
+  inFlightV2Years.set(yearId, promise);
+  return promise;
+}
+
+function fromFirestoreResumoAnualDoc(data: Record<string, any>, docId: string): ResumoAnualKPI {
+  return {
+    id: String(data.id || docId),
+    scope: typeof data.scope === 'string' ? data.scope : WORKSPACE_ID,
+    ano: String(data.ano || docId),
+    totalProcessos: typeof data.totalProcessos === 'number' ? data.totalProcessos : 0,
+    totalFiscalizacoes: typeof data.totalFiscalizacoes === 'number' ? data.totalFiscalizacoes : 0,
+    notificacoesAtivas: typeof data.notificacoesAtivas === 'number' ? data.notificacoesAtivas : 0,
+    autosInfracao: typeof data.autosInfracao === 'number' ? data.autosInfracao : 0,
+    vencidos: typeof data.vencidos === 'number' ? data.vencidos : 0,
+    encerrados: typeof data.encerrados === 'number' ? data.encerrados : 0,
+    ...(typeof data.migradoV2Count === 'number' ? { migradoV2Count: data.migradoV2Count } : {}),
+    atualizadoEm: String(data.atualizadoEm || new Date().toISOString()),
+  };
+}
+
+export async function fetchEstatisticasAnuaisOnce(
+  preferServer = false
+): Promise<ResumoAnualKPI[]> {
+  const path = `workspaces/${WORKSPACE_ID}/estatisticasAnuais`;
+  const q = query(
+    collection(db, 'workspaces', WORKSPACE_ID, 'estatisticasAnuais'),
+    where('scope', '==', WORKSPACE_ID)
+  );
+  try {
+    const snap = preferServer
+      ? await getDocsFromServer(q).catch(() => getDocs(q))
+      : await getDocs(q);
+    return snap.docs
+      .map((d) => fromFirestoreResumoAnualDoc(d.data(), d.id))
+      .filter((k) => /^\d{4}$/.test(k.ano))
+      .sort((a, b) => a.ano.localeCompare(b.ano));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribeToEstatisticasAnuais(
+  onData: (kpis: ResumoAnualKPI[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = `workspaces/${WORKSPACE_ID}/estatisticasAnuais`;
+  const q = query(
+    collection(db, 'workspaces', WORKSPACE_ID, 'estatisticasAnuais'),
+    where('scope', '==', WORKSPACE_ID)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const kpis = snapshot.docs
+        .map((d) => fromFirestoreResumoAnualDoc(d.data(), d.id))
+        .filter((k) => /^\d{4}$/.test(k.ano))
+        .sort((a, b) => a.ano.localeCompare(b.ano));
+      onData(kpis);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        if (onError) {
+          onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    }
+  );
+}
+
+export async function upsertResumoAnualKPI(kpi: ResumoAnualKPI): Promise<void> {
+  if (!/^\d{4}$/.test(kpi.ano)) return;
+  await ensureWorkspaceRoot();
+  const ref = doc(db, 'workspaces', WORKSPACE_ID, 'estatisticasAnuais', kpi.ano);
+  const path = `workspaces/${WORKSPACE_ID}/estatisticasAnuais/${kpi.ano}`;
+  const payloadBase: Record<string, unknown> = {
+    id: kpi.ano,
+    scope: WORKSPACE_ID,
+    ano: kpi.ano,
+    totalProcessos: Math.max(0, Math.round(kpi.totalProcessos || 0)),
+    totalFiscalizacoes: Math.max(0, Math.round(kpi.totalFiscalizacoes || 0)),
+    notificacoesAtivas: Math.max(0, Math.round(kpi.notificacoesAtivas || 0)),
+    autosInfracao: Math.max(0, Math.round(kpi.autosInfracao || 0)),
+    vencidos: Math.max(0, Math.round(kpi.vencidos || 0)),
+    encerrados: Math.max(0, Math.round(kpi.encerrados || 0)),
+    ...(typeof kpi.migradoV2Count === 'number'
+      ? { migradoV2Count: Math.max(0, Math.round(kpi.migradoV2Count)) }
+      : {}),
+    atualizadoEm: clampStr(kpi.atualizadoEm || new Date().toISOString(), 64),
+  };
+
+  try {
+    const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
+    if (snap.exists() && isFirestoreTimestampLike(snap.data()?.createdAt)) {
+      const { id: _i, scope: _s, ano: _a, ...updatable } = payloadBase;
+      await updateDoc(ref, {
+        ...updatable,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        ...payloadBase,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     }
+    verifiedV2Years.add(kpi.ano);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -587,211 +911,43 @@ export async function fetchYearBucketsOnce(
   _uid: string,
   preferServer = false
 ): Promise<string[]> {
-  const path = `workspaces/${WORKSPACE_ID}/years`;
-  const q = query(
-    collection(db, 'workspaces', WORKSPACE_ID, 'years'),
+  const yearsSet = new Set<string>();
+  const pathV2 = `workspaces/${WORKSPACE_ID}/estatisticasAnuais`;
+  const qV2 = query(
+    collection(db, 'workspaces', WORKSPACE_ID, 'estatisticasAnuais'),
     where('scope', '==', WORKSPACE_ID)
   );
   try {
-    const snapshot = preferServer
-      ? await getDocsFromServer(q).catch(() => getDocs(q))
-      : await getDocs(q);
-    return snapshot.docs
-      .map((d) => String(d.data()?.year || d.id))
-      .filter((y) => /^\d{4}$/.test(y))
-      .sort();
+    const snapV2 = preferServer
+      ? await getDocsFromServer(qV2).catch(() => getDocs(qV2))
+      : await getDocs(qV2);
+    snapV2.docs.forEach((d) => {
+      const y = String(d.data()?.ano || d.id);
+      if (/^\d{4}$/.test(y)) yearsSet.add(y);
+    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function fetchNotificationsForYearOnce(
-  _uid: string,
-  yearId: string,
-  preferServer = false
-): Promise<BuildingNotification[]> {
-  const path = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications`;
-  const q = query(
-    collection(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications'),
-    where('scope', '==', WORKSPACE_ID)
-  );
-  try {
-    const snapshot = preferServer
-      ? await getDocsFromServer(q).catch(() => getDocs(q))
-      : await getDocs(q);
-    return snapshot.docs.map((d) => fromFirestoreDoc(d.data(), d.id, yearId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export interface FirestoreCollectionCheck {
-  label: string;
-  path: string;
-  count: number;
-  error?: string;
-}
-
-export interface FirestoreDiagnosticReport {
-  checkedAt: string;
-  uid: string;
-  userDocExists: boolean;
-  userDocError?: string;
-  yearsFound: string[];
-  checks: FirestoreCollectionCheck[];
-  bravoRg54444Exists?: boolean | null;
-}
-
-export async function runFirestoreDiagnostic(
-  uid: string,
-  isAdmin: boolean
-): Promise<FirestoreDiagnosticReport> {
-  const checks: FirestoreCollectionCheck[] = [];
-  let userDocExists = false;
-  let userDocError: string | undefined;
-
-  if (auth.currentUser && auth.currentUser.uid === uid) {
-    try {
-      const userSnap = await getDocFromServer(doc(db, 'users', uid));
-      userDocExists = userSnap.exists();
-    } catch (err) {
-      userDocError = err instanceof Error ? err.message : String(err);
-    }
+    handleFirestoreError(error, OperationType.LIST, pathV2);
   }
 
-  let yearsFound: string[] = [];
-  try {
-    const yearsSnap = await getDocsFromServer(
-      query(collection(db, 'workspaces', WORKSPACE_ID, 'years'), where('scope', '==', WORKSPACE_ID))
+  if (isDualReadEnabled()) {
+    const qV1 = query(
+      collection(db, 'workspaces', WORKSPACE_ID, 'years'),
+      where('scope', '==', WORKSPACE_ID)
     );
-    yearsFound = yearsSnap.docs
-      .map((d) => String(d.data()?.year || d.id))
-      .filter((y) => /^\d{4}$/.test(y))
-      .sort();
-    checks.push({
-      label: 'Anos (years)',
-      path: `workspaces/${WORKSPACE_ID}/years`,
-      count: yearsSnap.size,
-    });
-  } catch (err) {
-    checks.push({
-      label: 'Anos (years)',
-      path: `workspaces/${WORKSPACE_ID}/years`,
-      count: 0,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
-
-  const currentYr = String(new Date().getFullYear());
-  const yearsToProbe = Array.from(
-    new Set([...yearsFound, '2024', '2025', '2026', '2027', currentYr])
-  )
-    .filter((y) => /^\d{4}$/.test(y))
-    .sort();
-
-  for (const yr of yearsToProbe) {
-    const path = `workspaces/${WORKSPACE_ID}/years/${yr}/notifications`;
     try {
-      const snap = await getDocsFromServer(
-        query(
-          collection(db, 'workspaces', WORKSPACE_ID, 'years', yr, 'notifications'),
-          where('scope', '==', WORKSPACE_ID)
-        )
-      );
-      checks.push({
-        label: `Processos ${yr}`,
-        path,
-        count: snap.size,
+      const snapV1 = preferServer
+        ? await getDocsFromServer(qV1).catch(() => getDocs(qV1))
+        : await getDocs(qV1);
+      snapV1.docs.forEach((d) => {
+        const y = String(d.data()?.year || d.id);
+        if (/^\d{4}$/.test(y)) yearsSet.add(y);
       });
-    } catch (err) {
-      checks.push({
-        label: `Processos ${yr}`,
-        path,
-        count: 0,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
-  try {
-    const fiscSnap = await getDocsFromServer(
-      query(
-        collection(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes'),
-        where('scope', '==', WORKSPACE_ID)
-      )
-    );
-    checks.push({
-      label: 'Fiscalizações',
-      path: `workspaces/${WORKSPACE_ID}/fiscalizacoes`,
-      count: fiscSnap.size,
-    });
-  } catch (err) {
-    checks.push({
-      label: 'Fiscalizações',
-      path: `workspaces/${WORKSPACE_ID}/fiscalizacoes`,
-      count: 0,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
-
-  try {
-    const tplSnap = await getDocsFromServer(
-      query(
-        collection(db, 'workspaces', WORKSPACE_ID, 'textTemplates'),
-        where('scope', '==', WORKSPACE_ID)
-      )
-    );
-    checks.push({
-      label: 'Modelos de Textos',
-      path: `workspaces/${WORKSPACE_ID}/textTemplates`,
-      count: tplSnap.size,
-    });
-  } catch (err) {
-    checks.push({
-      label: 'Modelos de Textos',
-      path: `workspaces/${WORKSPACE_ID}/textTemplates`,
-      count: 0,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
-
-  try {
-    const minSnap = await getDocsFromServer(
-      query(collection(db, 'minutasAndamento'), where('scope', '==', WORKSPACE_ID))
-    );
-    checks.push({
-      label: 'Minutas Compartilhadas',
-      path: 'minutasAndamento',
-      count: minSnap.size,
-    });
-  } catch (err) {
-    checks.push({
-      label: 'Minutas Compartilhadas',
-      path: 'minutasAndamento',
-      count: 0,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
-
-  let bravoRg54444Exists: boolean | null | undefined;
-  if (auth.currentUser && isAdmin && uid !== 'rg:54444') {
-    try {
-      const rgSnap = await getDocFromServer(doc(db, 'users', 'rg:54444'));
-      bravoRg54444Exists = rgSnap.exists();
     } catch {
-      bravoRg54444Exists = null;
+      // ignore if V1 years does not exist
     }
   }
 
-  return {
-    checkedAt: new Date().toLocaleTimeString('pt-BR'),
-    uid,
-    userDocExists,
-    userDocError,
-    yearsFound,
-    checks,
-    bravoRg54444Exists,
-  };
+  return Array.from(yearsSet).sort();
 }
 
 export function subscribeToYearBuckets(
@@ -799,23 +955,38 @@ export function subscribeToYearBuckets(
   onData: (years: string[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const path = `workspaces/${WORKSPACE_ID}/years`;
-  const q = query(
-    collection(db, 'workspaces', WORKSPACE_ID, 'years'),
+  const dualRead = isDualReadEnabled();
+  let v2Years: string[] = [];
+  let v1Years: string[] = [];
+  let v2Ready = false;
+  let v1Ready = !dualRead;
+
+  const emit = () => {
+    if (!v2Ready && !v1Ready) return;
+    const merged = Array.from(new Set([...v2Years, ...v1Years]))
+      .filter((y) => /^\d{4}$/.test(y))
+      .sort();
+    onData(merged);
+  };
+
+  const pathV2 = `workspaces/${WORKSPACE_ID}/estatisticasAnuais`;
+  const qV2 = query(
+    collection(db, 'workspaces', WORKSPACE_ID, 'estatisticasAnuais'),
     where('scope', '==', WORKSPACE_ID)
   );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const years = snapshot.docs
-        .map((d) => String(d.data()?.year || d.id))
-        .filter((y) => /^\d{4}$/.test(y))
-        .sort();
-      onData(years);
+
+  const unsubV2 = onSnapshot(
+    qV2,
+    (snap) => {
+      v2Years = snap.docs
+        .map((d) => String(d.data()?.ano || d.id))
+        .filter((y) => /^\d{4}$/.test(y));
+      v2Ready = true;
+      emit();
     },
     (error) => {
       try {
-        handleFirestoreError(error, OperationType.LIST, path);
+        handleFirestoreError(error, OperationType.LIST, pathV2);
       } catch (wrapped) {
         if (onError) {
           onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
@@ -825,6 +996,74 @@ export function subscribeToYearBuckets(
       }
     }
   );
+
+  let unsubV1: Unsubscribe | undefined;
+  if (dualRead) {
+    const qV1 = query(
+      collection(db, 'workspaces', WORKSPACE_ID, 'years'),
+      where('scope', '==', WORKSPACE_ID)
+    );
+    unsubV1 = onSnapshot(
+      qV1,
+      (snap) => {
+        v1Years = snap.docs
+          .map((d) => String(d.data()?.year || d.id))
+          .filter((y) => /^\d{4}$/.test(y));
+        v1Ready = true;
+        emit();
+      },
+      () => {
+        v1Ready = true;
+        emit();
+      }
+    );
+  }
+
+  return () => {
+    unsubV2();
+    unsubV1?.();
+  };
+}
+
+export async function fetchNotificationsForYearOnce(
+  _uid: string,
+  yearId: string,
+  preferServer = false
+): Promise<BuildingNotification[]> {
+  const pathV2 = `workspaces/${WORKSPACE_ID}/processos`;
+  const qV2 = query(
+    collection(db, 'workspaces', WORKSPACE_ID, 'processos'),
+    where('scope', '==', WORKSPACE_ID),
+    where('anoExercicio', '==', yearId)
+  );
+
+  let v2Items: BuildingNotification[] = [];
+  try {
+    const snapV2 = preferServer
+      ? await getDocsFromServer(qV2).catch(() => getDocs(qV2))
+      : await getDocs(qV2);
+    v2Items = snapV2.docs.map((d) => fromFirestoreProcessoV2Doc(d.data(), d.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, pathV2);
+  }
+
+  let v1Items: BuildingNotification[] = [];
+  if (isDualReadEnabled()) {
+    const qV1 = query(
+      collection(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications'),
+      where('scope', '==', WORKSPACE_ID)
+    );
+    try {
+      const snapV1 = preferServer
+        ? await getDocsFromServer(qV1).catch(() => getDocs(qV1))
+        : await getDocs(qV1);
+      v1Items = snapV1.docs.map((d) => fromFirestoreDocV1(d.data(), d.id, yearId));
+    } catch {
+      // V1 bucket may not exist yet for newer years
+    }
+  }
+
+  return dedupeNotificationsPreferV2(v2Items, v1Items);
 }
 
 export function subscribeToNotificationsForYear(
@@ -834,24 +1073,46 @@ export function subscribeToNotificationsForYear(
   onError?: (err: Error) => void,
   onMeta?: (info: { fromCache: boolean; count: number }) => void
 ): Unsubscribe {
-  const path = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications`;
-  const q = query(
-    collection(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications'),
-    where('scope', '==', WORKSPACE_ID)
+  const dualRead = isDualReadEnabled();
+  const pathV2 = `workspaces/${WORKSPACE_ID}/processos`;
+  const qV2 = query(
+    collection(db, 'workspaces', WORKSPACE_ID, 'processos'),
+    where('scope', '==', WORKSPACE_ID),
+    where('anoExercicio', '==', yearId)
   );
-  return onSnapshot(
-    q,
+
+  let v2Items: BuildingNotification[] = [];
+  let v1Items: BuildingNotification[] = [];
+  let v2Settled = false;
+  let v1Settled = !dualRead;
+  let v2FromServer = false;
+  let v1FromServer = !dualRead;
+
+  const emitMerged = () => {
+    const merged = dedupeNotificationsPreferV2(v2Items, v1Items);
+    const allFromServer = v2FromServer && v1FromServer;
+    onMeta?.({ fromCache: !allFromServer, count: merged.length });
+    if (merged.length > 0 || (v2Settled && v1Settled)) {
+      onData(merged);
+    }
+  };
+
+  const unsubV2 = onSnapshot(
+    qV2,
     { includeMetadataChanges: true },
     (snapshot) => {
-      const items = snapshot.docs.map((d) => fromFirestoreDoc(d.data(), d.id, yearId));
-      onMeta?.({ fromCache: snapshot.metadata.fromCache, count: items.length });
-      if (!snapshot.metadata.fromCache || items.length > 0) {
-        onData(items);
+      v2Items = snapshot.docs.map((d) => fromFirestoreProcessoV2Doc(d.data(), d.id));
+      if (!snapshot.metadata.fromCache || v2Items.length > 0) {
+        v2Settled = true;
       }
+      if (!snapshot.metadata.fromCache) {
+        v2FromServer = true;
+      }
+      emitMerged();
     },
     (error) => {
       try {
-        handleFirestoreError(error, OperationType.LIST, path);
+        handleFirestoreError(error, OperationType.LIST, pathV2);
       } catch (wrapped) {
         if (onError) {
           onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
@@ -861,612 +1122,412 @@ export function subscribeToNotificationsForYear(
       }
     }
   );
-}
 
-const ALLOWED_NOTIFICATION_KEYS = new Set([
-  'id',
-  'scope',
-  'ownerUid',
-  'anoExercicio',
-  'numero',
-  'processo',
-  'codigoDocumento',
-  'edificacao',
-  'requerente',
-  'requerenteCpfCnpj',
-  'tipoProcesso',
-  'origem',
-  'status',
-  'tipoDocumento',
-  'obm',
-  'dataExpedicao',
-  'dataEntrada',
-  'dataValidade',
-  'dataTramite',
-  'oculto',
-  'detalhesSST',
-  'dadosDgst',
-  'endereco',
-  'proprietario',
-  'fiscalResponsavel',
-  'matriculaFiscal',
-  'processoAdministrativo',
-  'exigencias',
-  'observacoes',
-  'historico',
-  'criadoEm',
-  'atualizadoEm',
-  'createdAt',
-  'updatedAt',
-]);
-
-const REQUIRED_NOTIFICATION_KEYS = [
-  'id',
-  'scope',
-  'ownerUid',
-  'anoExercicio',
-  'numero',
-  'processo',
-  'codigoDocumento',
-  'edificacao',
-  'requerente',
-  'tipoProcesso',
-  'origem',
-  'status',
-  'tipoDocumento',
-  'obm',
-  'dataExpedicao',
-  'dataEntrada',
-  'dataValidade',
-  'dataTramite',
-  'oculto',
-  'detalhesSST',
-  'endereco',
-  'proprietario',
-  'fiscalResponsavel',
-  'matriculaFiscal',
-  'processoAdministrativo',
-  'exigencias',
-  'observacoes',
-  'historico',
-  'criadoEm',
-  'atualizadoEm',
-  'createdAt',
-  'updatedAt',
-];
-
-function isFirestoreTimestampLike(val: unknown): boolean {
-  return Boolean(
-    val &&
-      typeof val === 'object' &&
-      typeof (val as { toMillis?: unknown }).toMillis === 'function'
-  );
-}
-
-const ALLOWED_DETALHES_SST_KEYS = new Set([
-  'codigo', 'dataBase', 'entradaSST', 'entradaOBM', 'diasEntrada',
-  'processoAntigo', 'numDocAntigo', 'envioDirDivisao', 'diasEnvioDivisao',
-  'situacao', 'bilhetes', 'diasBilhetes', 'aoDiretor', 'dataAoDiretor',
-  'diasAoDiretor', 'grafico', 'docGerado', 'situacaoDocGerado',
-  'previsaoPronto', 'diasPrevisao', 'dataPronto', 'processoSeguinte',
-  'dataEntregue', 'diasEntrega', 'diasEmAtraso', 'diasNaSST', 'noGeral',
-  'localizacao', 'dataBilhete', 'diasBilhete', 'outrosBilhetes',
-  'ultimoBilhete', 'diasUltimoBilhete', 'listaBilhetes',
-]);
-
-const ALLOWED_DADOS_DGST_KEYS = new Set([
-  'daem', 'daemRetificado', 'receita', 'valorPrevisto', 'finalidade',
-  'credenciado', 'numeroCredenciado', 'analistaCompleto', 'vistoriador',
-  'dataVistoria', 'tipoDocumentoGerado', 'statusPortal', 'parecerTexto',
-  'justificativaTexto', 'bilheteTexto', 'historicoPareceres',
-  'documentosAnexados', 'blocosRecebidos', 'pdfUrl', 'pdfTitulo',
-  'pdfTextoResumo', 'nomePossivelmenteTruncadoPdf', 'ultimaSincronizacao',
-]);
-
-const ALLOWED_ENDERECO_KEYS = new Set([
-  'logradouro', 'numero', 'complemento', 'bairro', 'municipio', 'cep', 'pontoReferencia',
-]);
-
-const ALLOWED_PROPRIETARIO_KEYS = new Set([
-  'nomeOuRazaoSocial', 'cpfOuCnpj', 'telefone', 'email',
-  'tipoVinculo', 'sindicoNome', 'sindicoCpf', 'sindicoTelefone',
-]);
-
-function isPlainObject(val: unknown): val is Record<string, unknown> {
-  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
-}
-
-function findNotificationRuleViolations(
-  data: Record<string, unknown>,
-  uid: string,
-  yearId: string,
-  docId: string
-): string[] {
-  const violations: string[] = [];
-  if (!/^[a-zA-Z0-9_:-]{1,128}$/.test(uid)) violations.push('invalid_uid');
-  if (!/^[0-9]{4}$/.test(yearId)) violations.push('invalid_yearId');
-  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(docId)) violations.push('invalid_docId');
-
-  for (const reqKey of REQUIRED_NOTIFICATION_KEYS) {
-    if (reqKey === 'createdAt' || reqKey === 'updatedAt') continue;
-    if (!(reqKey in data)) violations.push(`missing:${reqKey}`);
-  }
-  for (const key of Object.keys(data)) {
-    if (!ALLOWED_NOTIFICATION_KEYS.has(key)) violations.push(`extra:${key}`);
+  let unsubV1: Unsubscribe | undefined;
+  if (dualRead) {
+    const qV1 = query(
+      collection(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications'),
+      where('scope', '==', WORKSPACE_ID)
+    );
+    unsubV1 = onSnapshot(
+      qV1,
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        v1Items = snapshot.docs.map((d) => fromFirestoreDocV1(d.data(), d.id, yearId));
+        if (!snapshot.metadata.fromCache || v1Items.length > 0) {
+          v1Settled = true;
+        }
+        if (!snapshot.metadata.fromCache) {
+          v1FromServer = true;
+        }
+        emitMerged();
+      },
+      () => {
+        v1Settled = true;
+        v1FromServer = true;
+        emitMerged();
+      }
+    );
   }
 
-  if (data.id !== docId) violations.push('mismatch:id');
-  if (data.scope !== WORKSPACE_ID) violations.push('mismatch:scope');
-  if (typeof data.ownerUid !== 'string' || !/^[a-zA-Z0-9_:-]{1,128}$/.test(data.ownerUid)) {
-    violations.push('invalid:ownerUid');
-  }
-  if (data.anoExercicio !== yearId) violations.push('mismatch:anoExercicio');
-  if (typeof data.numero !== 'number' || !Number.isFinite(data.numero) || data.numero < 0) {
-    violations.push('invalid:numero');
-  }
-
-  const utf8Len = (s: string) => new TextEncoder().encode(s).length;
-  const checkStr = (field: string, max: number) => {
-    const val = data[field];
-    if (typeof val !== 'string' || val.length > max) {
-      violations.push(`invalid:${field}`);
-    } else if (utf8Len(val) > max) {
-      violations.push(`utf8:${field}:${utf8Len(val)}>${max}`);
-    }
+  return () => {
+    unsubV2();
+    unsubV1?.();
   };
-  checkStr('processo', 64);
-  checkStr('codigoDocumento', 120);
-  checkStr('edificacao', 300);
-  checkStr('requerente', 300);
-  if ('requerenteCpfCnpj' in data) {
-    if (typeof data.requerenteCpfCnpj !== 'string' || data.requerenteCpfCnpj.length > 32) {
-      violations.push('invalid:requerenteCpfCnpj');
-    } else if (utf8Len(data.requerenteCpfCnpj) > 32) {
-      violations.push(`utf8:requerenteCpfCnpj:${utf8Len(data.requerenteCpfCnpj)}>32`);
-    }
-  }
-  checkStr('tipoProcesso', 120);
-  checkStr('origem', 160);
-  checkStr('status', 120);
-  if (typeof data.tipoDocumento !== 'string' || !VALID_DOCUMENT_TYPES.includes(data.tipoDocumento as DocumentType)) {
-    violations.push('invalid:tipoDocumento');
-  }
-  checkStr('obm', 160);
-  checkStr('dataExpedicao', 40);
-  checkStr('dataEntrada', 40);
-  if (data.dataValidade !== null && (typeof data.dataValidade !== 'string' || data.dataValidade.length > 40 || utf8Len(data.dataValidade) > 40)) {
-    violations.push('invalid:dataValidade');
-  }
-  if (data.dataTramite !== null && (typeof data.dataTramite !== 'string' || data.dataTramite.length > 40 || utf8Len(data.dataTramite) > 40)) {
-    violations.push('invalid:dataTramite');
-  }
-  if (typeof data.oculto !== 'boolean') violations.push('invalid:oculto');
-  checkStr('fiscalResponsavel', 160);
-  checkStr('matriculaFiscal', 60);
-  checkStr('processoAdministrativo', 120);
-  checkStr('observacoes', 4000);
-  checkStr('criadoEm', 64);
-  checkStr('atualizadoEm', 64);
-
-  if (!isPlainObject(data.detalhesSST)) {
-    violations.push('invalid:detalhesSST');
-  } else {
-    const det = data.detalhesSST;
-    const detKeys = Object.keys(det);
-    if (detKeys.length > 34) violations.push('invalid:detalhesSST_size');
-    for (const k of detKeys) {
-      if (!ALLOWED_DETALHES_SST_KEYS.has(k)) violations.push(`invalid:detalhesSST_key:${k}`);
-    }
-    if ('situacao' in det && (typeof det.situacao !== 'string' || det.situacao.length > 120 || utf8Len(det.situacao) > 120)) {
-      violations.push('invalid:detalhesSST.situacao');
-    }
-    if ('dataPronto' in det && (typeof det.dataPronto !== 'string' || det.dataPronto.length > 40 || utf8Len(det.dataPronto) > 40)) {
-      violations.push('invalid:detalhesSST.dataPronto');
-    }
-    if ('listaBilhetes' in det) {
-      if (!Array.isArray(det.listaBilhetes) || det.listaBilhetes.length > 50) {
-        violations.push('invalid:detalhesSST.listaBilhetes');
-      } else if (det.listaBilhetes.length > 0 && !isPlainObject(det.listaBilhetes[0])) {
-        violations.push('invalid:detalhesSST.listaBilhetes[0]');
-      }
-    }
-  }
-
-  if ('dadosDgst' in data) {
-    if (!isPlainObject(data.dadosDgst)) {
-      violations.push('invalid:dadosDgst');
-    } else {
-      const dgst = data.dadosDgst;
-      const dgstKeys = Object.keys(dgst);
-      if (dgstKeys.length > 23) violations.push('invalid:dadosDgst_size');
-      for (const k of dgstKeys) {
-        if (!ALLOWED_DADOS_DGST_KEYS.has(k)) violations.push(`extra:dadosDgst.${k}`);
-      }
-      const dgstStrLimits: Record<string, number> = {
-        daem: 60,
-        daemRetificado: 60,
-        receita: 600,
-        valorPrevisto: 40,
-        finalidade: 240,
-        credenciado: 200,
-        numeroCredenciado: 60,
-        analistaCompleto: 160,
-        vistoriador: 160,
-        dataVistoria: 40,
-        tipoDocumentoGerado: 160,
-        statusPortal: 120,
-        parecerTexto: 2000,
-        justificativaTexto: 2000,
-        bilheteTexto: 2000,
-        pdfUrl: 600,
-        pdfTitulo: 240,
-        pdfTextoResumo: 4000,
-        ultimaSincronizacao: 64,
-      };
-      for (const [k, max] of Object.entries(dgstStrLimits)) {
-        if (k in dgst && (typeof dgst[k] !== 'string' || (dgst[k] as string).length > max || utf8Len(dgst[k] as string) > max)) {
-          violations.push(`invalid:dadosDgst.${k}`);
-        }
-      }
-      if ('nomePossivelmenteTruncadoPdf' in dgst && typeof dgst.nomePossivelmenteTruncadoPdf !== 'boolean') {
-        violations.push('invalid:dadosDgst.nomePossivelmenteTruncadoPdf');
-      }
-      if ('historicoPareceres' in dgst) {
-        if (!Array.isArray(dgst.historicoPareceres) || dgst.historicoPareceres.length > 50) {
-          violations.push('invalid:dadosDgst.historicoPareceres');
-        } else if (dgst.historicoPareceres.length > 0 && !isPlainObject(dgst.historicoPareceres[0])) {
-          violations.push('invalid:dadosDgst.historicoPareceres[0]');
-        }
-      }
-      if ('documentosAnexados' in dgst) {
-        if (!Array.isArray(dgst.documentosAnexados) || dgst.documentosAnexados.length > 80) {
-          violations.push('invalid:dadosDgst.documentosAnexados');
-        } else if (dgst.documentosAnexados.length > 0 && !isPlainObject(dgst.documentosAnexados[0])) {
-          violations.push('invalid:dadosDgst.documentosAnexados[0]');
-        }
-      }
-      if ('blocosRecebidos' in dgst) {
-        if (!Array.isArray(dgst.blocosRecebidos) || dgst.blocosRecebidos.length > 10) {
-          violations.push('invalid:dadosDgst.blocosRecebidos');
-        } else if (
-          dgst.blocosRecebidos.length > 0 &&
-          (typeof dgst.blocosRecebidos[0] !== 'string' || dgst.blocosRecebidos[0].length > 40)
-        ) {
-          violations.push('invalid:dadosDgst.blocosRecebidos[0]');
-        }
-      }
-    }
-  }
-
-  if (!isPlainObject(data.endereco)) {
-    violations.push('invalid:endereco');
-  } else {
-    const end = data.endereco;
-    for (const req of ['logradouro', 'numero', 'bairro', 'municipio']) {
-      if (!(req in end)) violations.push(`missing:endereco.${req}`);
-    }
-    for (const k of Object.keys(end)) {
-      if (!ALLOWED_ENDERECO_KEYS.has(k)) violations.push(`extra:endereco.${k}`);
-    }
-    const endLimits: Record<string, number> = {
-      logradouro: 240,
-      numero: 40,
-      complemento: 120,
-      bairro: 120,
-      municipio: 120,
-      cep: 20,
-      pontoReferencia: 200,
-    };
-    for (const [k, max] of Object.entries(endLimits)) {
-      if (k in end && (typeof end[k] !== 'string' || (end[k] as string).length > max || utf8Len(end[k] as string) > max)) {
-        violations.push(`invalid:endereco.${k}`);
-      }
-    }
-  }
-
-  if (!isPlainObject(data.proprietario)) {
-    violations.push('invalid:proprietario');
-  } else {
-    const prop = data.proprietario;
-    for (const req of ['nomeOuRazaoSocial', 'cpfOuCnpj', 'telefone', 'email']) {
-      if (!(req in prop)) violations.push(`missing:proprietario.${req}`);
-    }
-    for (const k of Object.keys(prop)) {
-      if (!ALLOWED_PROPRIETARIO_KEYS.has(k)) violations.push(`extra:proprietario.${k}`);
-    }
-    const propLimits: Record<string, number> = {
-      nomeOuRazaoSocial: 300,
-      cpfOuCnpj: 32,
-      telefone: 40,
-      email: 200,
-      tipoVinculo: 60,
-      sindicoNome: 300,
-      sindicoCpf: 32,
-      sindicoTelefone: 40,
-    };
-    for (const [k, max] of Object.entries(propLimits)) {
-      if (k in prop && (typeof prop[k] !== 'string' || (prop[k] as string).length > max || utf8Len(prop[k] as string) > max)) {
-        violations.push(`invalid:proprietario.${k}`);
-      }
-    }
-  }
-
-  if (!Array.isArray(data.exigencias) || data.exigencias.length > 100) {
-    violations.push('invalid:exigencias');
-  } else if (data.exigencias.length > 0 && (typeof data.exigencias[0] !== 'string' || data.exigencias[0].length > 500 || utf8Len(data.exigencias[0]) > 500)) {
-    violations.push('invalid:exigencias[0]');
-  }
-
-  if (!Array.isArray(data.historico) || data.historico.length > 150) {
-    violations.push('invalid:historico');
-  } else if (data.historico.length > 0 && !isPlainObject(data.historico[0])) {
-    violations.push('invalid:historico[0]');
-  }
-
-  return violations;
 }
 
-async function updateNotificationDocWithRepair(
-  uid: string,
-  yearId: string,
-  docId: string,
-  updatable: Record<string, unknown>,
-  fallbackRecord: BuildingNotification,
-  nowISO: string
-): Promise<void> {
-  const targetRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications', docId);
-  try {
-    await updateDoc(targetRef, {
-      ...updatable,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    const code = (error as { code?: string })?.code;
-    const msg = error instanceof Error ? error.message : String(error);
-    const isRecoverableRuleOrMissing =
-      code === 'permission-denied' ||
-      code === 'not-found' ||
-      msg.includes('Missing or insufficient permissions') ||
-      msg.includes('No document to update');
+export async function hydrateProcessoDetails(
+  record: BuildingNotification,
+  forceServer = false
+): Promise<BuildingNotification> {
+  if (record._sourceVersion === 1) {
+    return { ...record, _hydrated: true };
+  }
+  if (record._hydrated === true && !forceServer) {
+    return record;
+  }
 
-    if (!isRecoverableRuleOrMissing) {
-      throw error;
+  const safeId = sanitizeDocId(record.id);
+  const histPath = `workspaces/${WORKSPACE_ID}/processos/${safeId}/historico`;
+  const dgstRef = doc(db, 'workspaces', WORKSPACE_ID, 'processos', safeId, 'dossie', 'dgst');
+
+  let historico: AuditLog[] = Array.isArray(record.historico) ? record.historico : [];
+  try {
+    const qHist = query(
+      collection(db, 'workspaces', WORKSPACE_ID, 'processos', safeId, 'historico'),
+      where('scope', '==', WORKSPACE_ID)
+    );
+    const snapHist = forceServer
+      ? await getDocsFromServer(qHist).catch(() => getDocs(qHist))
+      : await getDocs(qHist);
+
+    const parsedLogs = snapHist.docs.map((d) => {
+      const data = d.data() as Record<string, any>;
+      return {
+        ordem: typeof data.ordem === 'number' ? data.ordem : 999999,
+        item: {
+          id: String(data.id || d.id),
+          data: String(data.data || ''),
+          autor: String(data.autor || 'Operador'),
+          acao: String(data.acao || 'Registro'),
+          detalhes: String(data.detalhes || ''),
+        } as AuditLog,
+      };
+    });
+    parsedLogs.sort((a, b) => a.ordem - b.ordem);
+    historico = parsedLogs.map((x) => x.item);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, histPath);
+  }
+
+  let dossie: DgstDossierData | null = null;
+  if (record.temDossieDgst || record.dgstResumo) {
+    try {
+      const snapDgst = forceServer
+        ? await getDocFromServer(dgstRef).catch(() => getDoc(dgstRef))
+        : await getDoc(dgstRef);
+      if (snapDgst.exists()) {
+        const raw = snapDgst.data() as Record<string, any>;
+        const {
+          id: _id,
+          scope: _scope,
+          processoId: _pid,
+          createdAt: _c,
+          updatedAt: _u,
+          ...rest
+        } = raw;
+        dossie = rest as DgstDossierData;
+      }
+    } catch {
+      // keep dgstResumo fallback if dossie doc missing
+    }
+  }
+
+  return mergeV2PartsToNotification(record, historico, dossie);
+}
+
+export interface GlobalSearchResult {
+  records: BuildingNotification[];
+  usedFallbackScan: boolean;
+  notice?: string;
+}
+
+export async function searchProcessosGlobal(rawTerm: string): Promise<GlobalSearchResult> {
+  const token = extractQuerySearchToken(rawTerm);
+  if (!token || token.length < 2) {
+    return { records: [], usedFallbackScan: false };
+  }
+
+  const normalizedProc = normalizeProcessoString(rawTerm);
+  const byKey = new Map<string, BuildingNotification>();
+
+  try {
+    const qToken = query(
+      collection(db, 'workspaces', WORKSPACE_ID, 'processos'),
+      where('scope', '==', WORKSPACE_ID),
+      where('tokensBusca', 'array-contains', token),
+      limit(120)
+    );
+    const snapToken = await getDocsFromServer(qToken).catch(() => getDocs(qToken));
+    snapToken.docs.forEach((d) => {
+      const rec = fromFirestoreProcessoV2Doc(d.data(), d.id);
+      byKey.set(`${rec.anoExercicio || ''}::${rec.id}`, rec);
+    });
+
+    if (normalizedProc && normalizedProc.includes('/')) {
+      const qProc = query(
+        collection(db, 'workspaces', WORKSPACE_ID, 'processos'),
+        where('scope', '==', WORKSPACE_ID),
+        where('processoNormalizado', '==', normalizedProc),
+        limit(20)
+      );
+      const snapProc = await getDocsFromServer(qProc).catch(() => getDocs(qProc));
+      snapProc.docs.forEach((d) => {
+        const rec = fromFirestoreProcessoV2Doc(d.data(), d.id);
+        byKey.set(`${rec.anoExercicio || ''}::${rec.id}`, rec);
+      });
     }
 
-    let repairStep = 'refreshToken';
-    let existingDiag = '';
+    return {
+      records: Array.from(byKey.values()),
+      usedFallbackScan: false,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const code = (err as { code?: string })?.code;
+    const needsIndex =
+      code === 'failed-precondition' || msg.toLowerCase().includes('index');
+
+    if (!needsIndex) {
+      handleFirestoreError(err, OperationType.LIST, `workspaces/${WORKSPACE_ID}/processos`);
+    }
+
+    // Fallback seguro: busca ano a ano nos exercícios existentes (inclui V1 + V2)
+    const years = await fetchYearBucketsOnce(DEFAULT_OPERATOR_UID, false).catch(() => []);
+    const allYears = Array.from(new Set(years)).sort().reverse();
+    const perYear = await Promise.all(
+      allYears.map((yr) => fetchNotificationsForYearOnce(DEFAULT_OPERATOR_UID, yr, false).catch(() => []))
+    );
+    const allRecords = perYear.flat();
+    return {
+      records: allRecords,
+      usedFallbackScan: true,
+      notice:
+        'Índice composto global ainda não publicado no Console; busca executada por varredura nos exercícios.',
+    };
+  }
+}
+
+async function syncHistoricoSubcollection(
+  processoId: string,
+  historico: AuditLog[],
+  replaceRemoved: boolean
+): Promise<{ totalLogs: number }> {
+  const cleanLogs = sanitizeHistoricoArray(historico);
+  const histColRef = collection(db, 'workspaces', WORKSPACE_ID, 'processos', processoId, 'historico');
+  const histPath = `workspaces/${WORKSPACE_ID}/processos/${processoId}/historico`;
+
+  const existingDocsMap = new Map<string, Record<string, any>>();
+  if (replaceRemoved || cleanLogs.length > 0) {
     try {
-      let tokenInfoDiag = 'token=none';
-      if (auth.currentUser) {
-        await auth.currentUser.getIdToken(true).catch(() => undefined);
-        const tokenRes = await auth.currentUser.getIdTokenResult().catch(() => null);
-        if (tokenRes) {
-          const claims = tokenRes.claims || {};
-          tokenInfoDiag = `tokenEmail=${String(claims.email || '')};tokenVerified=${String(claims.email_verified)};provider=${String(tokenRes.signInProvider || '')}`;
-        }
-      }
+      const snap = await getDocsFromServer(
+        query(histColRef, where('scope', '==', WORKSPACE_ID))
+      ).catch(() => getDocs(query(histColRef, where('scope', '==', WORKSPACE_ID))));
+      snap.docs.forEach((d) => {
+        existingDocsMap.set(d.id, d.data() as Record<string, any>);
+      });
+    } catch {
+      existingDocsMap.clear();
+    }
+  }
 
-      repairStep = 'getDocFromServer';
-      const snap = await getDocFromServer(targetRef);
-      if (!snap.exists()) {
-        const missingDocCandidate: Record<string, unknown> = {
-          ...updatable,
-          id: docId,
-          scope: WORKSPACE_ID,
-          ownerUid: uid,
-          anoExercicio: yearId,
-          criadoEm: clampStr(fallbackRecord.criadoEm || nowISO, 64),
-        };
-        const missingViolations = findNotificationRuleViolations(
-          missingDocCandidate,
-          uid,
-          yearId,
-          docId
-        );
-        if (missingViolations.length > 0) {
-          throw new Error(`${msg} [violations=${missingViolations.join(',')}]`);
-        }
+  const targetIds = new Set<string>();
+  const batchOps: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
 
-        repairStep = 'setDoc_missing';
-        await setDoc(targetRef, {
-          ...missingDocCandidate,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+  cleanLogs.forEach((logItem, idx) => {
+    const { docId, payload } = buildHistoricoItemPayload(logItem, processoId, idx);
+    let uniqueDocId = docId;
+    if (targetIds.has(uniqueDocId)) {
+      uniqueDocId = sanitizeDocId(`${docId}_${idx + 1}`);
+      payload.id = uniqueDocId;
+    }
+    targetIds.add(uniqueDocId);
+
+    const logRef = doc(histColRef, uniqueDocId);
+    const existingLog = existingDocsMap.get(uniqueDocId);
+    if (existingLog) {
+      const isUnchanged =
+        existingLog.data === payload.data &&
+        existingLog.autor === payload.autor &&
+        existingLog.acao === payload.acao &&
+        existingLog.detalhes === payload.detalhes &&
+        existingLog.ordem === payload.ordem &&
+        (existingLog.dataISO || undefined) === (payload.dataISO || undefined);
+
+      if (isUnchanged && isFirestoreTimestampLike(existingLog.createdAt)) {
         return;
       }
 
-      const existingData = snap.data() as Record<string, any>;
-      const missingExisting = REQUIRED_NOTIFICATION_KEYS.filter((k) => !(k in existingData));
-      const extraExisting = Object.keys(existingData).filter((k) => !ALLOWED_NOTIFICATION_KEYS.has(k));
-      const hasValidTs = isFirestoreTimestampLike(existingData.createdAt);
-      const detObj = isPlainObject(updatable.detalhesSST) ? updatable.detalhesSST : {};
-      const exigArr = Array.isArray(updatable.exigencias) ? updatable.exigencias : [];
-      const histArr = Array.isArray(updatable.historico) ? updatable.historico : [];
-      const bilArr = Array.isArray(detObj.listaBilhetes) ? detObj.listaBilhetes : [];
-
-      const resolvedOwnerUid = clampStr(
-        (typeof existingData.ownerUid === 'string' && existingData.ownerUid) ||
-          fallbackRecord.ownerUid ||
-          uid,
-        128
-      );
-
-      const resolvedCriadoEm = clampStr(
-        (typeof existingData.criadoEm === 'string' && existingData.criadoEm) ||
-          fallbackRecord.criadoEm ||
-          nowISO,
-        64
-      );
-
-      const candidateDoc: Record<string, unknown> = {
-        ...updatable,
-        id: docId,
-        scope: WORKSPACE_ID,
-        ownerUid: resolvedOwnerUid,
-        anoExercicio: yearId,
-        criadoEm: resolvedCriadoEm,
-      };
-
-      const changedKeys = Array.from(
-        new Set([...Object.keys(existingData), ...Object.keys(candidateDoc)])
-      ).filter((k) => {
-        if (k === 'createdAt' || k === 'updatedAt') return false;
-        try {
-          return JSON.stringify(existingData[k]) !== JSON.stringify(candidateDoc[k]);
-        } catch {
-          return true;
-        }
-      });
-
-      const endObj = isPlainObject(updatable.endereco) ? updatable.endereco : {};
-      const propObj = isPlainObject(updatable.proprietario) ? updatable.proprietario : {};
-      const hist0Keys = histArr.length > 0 && isPlainObject(histArr[0]) ? Object.keys(histArr[0]).length : -1;
-      const bil0Keys = bilArr.length > 0 && isPlainObject(bilArr[0]) ? Object.keys(bilArr[0]).length : -1;
-
-      existingDiag = [
-        `idMatch=${existingData.id === docId}`,
-        `ownerMatch=${existingData.ownerUid === uid}`,
-        `yearMatch=${existingData.anoExercicio === yearId}`,
-        `ts=${hasValidTs}`,
-        `tsSec=${hasValidTs ? String((existingData.createdAt as { seconds?: unknown }).seconds ?? '') : 'none'}`,
-        `exUpdatedAt=${isFirestoreTimestampLike(existingData.updatedAt)}`,
-        `authMatch=${auth.currentUser?.uid === uid}:${Boolean(auth.currentUser?.emailVerified)}`,
-        tokenInfoDiag,
-        `exReqCpf=${'requerenteCpfCnpj' in existingData}`,
-        `exStatus=${typeof existingData.status === 'string' ? existingData.status : typeof existingData.status}`,
-        `exCriado=${typeof existingData.criadoEm === 'string' ? existingData.criadoEm.length : typeof existingData.criadoEm}`,
-        `candNum=${typeof updatable.numero}:${String(updatable.numero)}`,
-        `candDocType=${String(updatable.tipoDocumento)}`,
-        `candDet=${Object.keys(detObj).length}(sit=${typeof detObj.situacao === 'string' ? detObj.situacao.length : -1},pr=${typeof detObj.dataPronto === 'string' ? detObj.dataPronto.length : -1},bil0=${bil0Keys})`,
-        `candEnd=${Object.keys(endObj).join(',')}`,
-        `candProp=${Object.keys(propObj).join(',')}`,
-        `candDates=${typeof updatable.dataExpedicao}:${String(updatable.dataExpedicao).length}/${typeof updatable.dataEntrada}:${String(updatable.dataEntrada).length}/${updatable.dataValidade === null ? 'null' : String(updatable.dataValidade).length}/${updatable.dataTramite === null ? 'null' : String(updatable.dataTramite).length}`,
-        `candBil=${bilArr.length}`,
-        `candExig=${exigArr.length}`,
-        `candHist=${histArr.length}(h0=${hist0Keys})`,
-        `candObs=${typeof updatable.observacoes === 'string' ? updatable.observacoes.length : -1}`,
-        changedKeys.length ? `changed=${changedKeys.join(',')}` : '',
-        missingExisting.length ? `missing=${missingExisting.join(',')}` : '',
-        extraExisting.length ? `extra=${extraExisting.join(',')}` : '',
-      ]
-        .filter(Boolean)
-        .join(';');
-
-      const violations = findNotificationRuleViolations(candidateDoc, uid, yearId, docId);
-      if (violations.length > 0) {
-        console.error('Firestore notification payload rule violations:', {
-          docId,
-          yearId,
-          violations,
-        });
-        throw new Error(`${msg} [violations=${violations.join(',')}; ${existingDiag}]`);
-      }
-
-      const preservedCreatedAt = hasValidTs
-        ? existingData.createdAt
-        : serverTimestamp();
-
-      // Atualização atômica in-place: nunca exclui o documento existente antes de gravar,
-      // evitando qualquer perda de dados caso uma regra bloqueie ou a rede falhe.
-      repairStep = 'setDoc_inplace_repair';
-      try {
-        await setDoc(targetRef, {
-          ...candidateDoc,
-          createdAt: preservedCreatedAt,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (setErr) {
-        const setMsg = setErr instanceof Error ? setErr.message : String(setErr);
-        const exViolations = findNotificationRuleViolations(existingData, uid, yearId, docId);
-        let noopUpd = 'skipped';
-        if (typeof existingData.atualizadoEm === 'string' && exViolations.length === 0) {
-          try {
-            await updateDoc(targetRef, {
-              atualizadoEm: existingData.atualizadoEm,
-              updatedAt: serverTimestamp(),
-            });
-            noopUpd = 'ok';
-          } catch (noopErr) {
-            noopUpd = noopErr instanceof Error ? noopErr.message : String(noopErr);
-          }
-        } else if (exViolations.length > 0) {
-          noopUpd = `exViol=${exViolations.join(',')}`;
-        }
-
-        let probeYearUpd = 'skipped';
-        let probeNew = 'skipped';
-        try {
-          await updateDoc(doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId), {
-            label: `Exercício ${yearId}`,
+      const { id: _i, scope: _s, processoId: _p, ...updatable } = payload;
+      if (isFirestoreTimestampLike(existingLog.createdAt)) {
+        batchOps.push((batch) =>
+          batch.update(logRef, {
+            ...updatable,
             updatedAt: serverTimestamp(),
-          });
-          probeYearUpd = 'ok';
-        } catch (pyErr) {
-          probeYearUpd = pyErr instanceof Error ? pyErr.message : String(pyErr);
-        }
-
-        const probeId = `probe_diag_${Date.now()}`;
-        const probeRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications', probeId);
-        try {
-          await setDoc(probeRef, {
-            ...candidateDoc,
-            id: probeId,
-            scope: WORKSPACE_ID,
-            ownerUid: uid,
+          })
+        );
+      } else {
+        batchOps.push((batch) =>
+          batch.set(logRef, {
+            ...payload,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
-          probeNew = 'create:ok';
-          try {
-            await updateDoc(probeRef, {
-              atualizadoEm: candidateDoc.atualizadoEm,
-              updatedAt: serverTimestamp(),
-            });
-            probeNew += ',update:ok';
-          } catch (puErr) {
-            probeNew += `,update:err=${puErr instanceof Error ? puErr.message : String(puErr)}`;
-            try {
-              const probeSnap = await getDocFromServer(probeRef);
-              const pd = probeSnap.exists() ? (probeSnap.data() as Record<string, unknown>) : null;
-              probeNew += `,snap=${probeSnap.exists()}:${isFirestoreTimestampLike(pd?.createdAt)}`;
-              if (pd && isFirestoreTimestampLike(pd.createdAt)) {
-                await setDoc(probeRef, {
-                  ...candidateDoc,
-                  id: probeId,
-                  createdAt: pd.createdAt,
-                  updatedAt: serverTimestamp(),
-                });
-                probeNew += ',setUpd:ok';
-              }
-            } catch (psErr) {
-              probeNew += `,setUpd:err=${psErr instanceof Error ? psErr.message : String(psErr)}`;
-            }
-          }
-          try {
-            await deleteDoc(probeRef);
-            probeNew += ',del:ok';
-          } catch (pdErr) {
-            probeNew += `,del:err=${pdErr instanceof Error ? pdErr.message : String(pdErr)}`;
-          }
-        } catch (pcErr) {
-          probeNew = `create:err=${pcErr instanceof Error ? pcErr.message : String(pcErr)}`;
-        }
-
-        throw new Error(
-          `${setMsg} [repairStep=${repairStep}; ${existingDiag}; noopUpd=${noopUpd}; probeYear=${probeYearUpd}; probeNew=${probeNew}; initialError=${msg}]`
+          })
         );
       }
-    } catch (repairError) {
-      const repairMsg =
-        repairError instanceof Error ? repairError.message : String(repairError);
-      if (repairMsg.includes('[violations=') || repairMsg.includes('[repairStep=')) {
-        throw repairError;
-      }
-      throw new Error(
-        `${repairMsg} [repairStep=${repairStep}; ${existingDiag}; initialError=${msg}]`
+    } else {
+      batchOps.push((batch) =>
+        batch.set(logRef, {
+          ...payload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
       );
     }
+  });
+
+  if (replaceRemoved) {
+    existingDocsMap.forEach((_docData, oldId) => {
+      if (!targetIds.has(oldId)) {
+        const delRef = doc(histColRef, oldId);
+        batchOps.push((batch) => batch.delete(delRef));
+      }
+    });
+  }
+
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < batchOps.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    batchOps.slice(i, i + CHUNK_SIZE).forEach((apply) => apply(batch));
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, histPath);
+    }
+  }
+
+  const totalLogs = replaceRemoved
+    ? targetIds.size
+    : new Set([...existingDocsMap.keys(), ...targetIds]).size;
+
+  return { totalLogs: Math.min(5000, totalLogs) };
+}
+
+async function syncDossieDgstSubcollection(
+  processoId: string,
+  dadosDgst: DgstDossierData | undefined
+): Promise<boolean> {
+  const sanitized = sanitizeDadosDgstForSubcollection(dadosDgst, processoId);
+  const dgstRef = doc(db, 'workspaces', WORKSPACE_ID, 'processos', processoId, 'dossie', 'dgst');
+
+  if (!sanitized) {
+    return false;
+  }
+
+  try {
+    const existingSnap = await getDocFromServer(dgstRef).catch(() => getDoc(dgstRef));
+    if (existingSnap.exists() && isFirestoreTimestampLike(existingSnap.data()?.createdAt)) {
+      const { id: _id, scope: _sc, processoId: _pid, ...updatable } = sanitized;
+      await updateDoc(dgstRef, {
+        ...updatable,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(dgstRef, {
+        ...sanitized,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return true;
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      `workspaces/${WORKSPACE_ID}/processos/${processoId}/dossie/dgst`
+    );
+  }
+}
+
+async function upsertProcessoV2SummaryDoc(
+  uid: string,
+  safeId: string,
+  targetYear: string,
+  record: BuildingNotification,
+  nowISO: string,
+  overrides?: {
+    totalHistorico?: number;
+    temDossieDgst?: boolean;
+    dgstResumo?: DgstResumoData;
+  }
+): Promise<void> {
+  const targetRef = doc(db, 'workspaces', WORKSPACE_ID, 'processos', safeId);
+  const targetPath = `workspaces/${WORKSPACE_ID}/processos/${safeId}`;
+  const summaryFields = buildProcessoV2SummaryFields(record, targetYear, nowISO, overrides);
+
+  const existingSnap = await getDocFromServer(targetRef).catch(() => getDoc(targetRef));
+  if (existingSnap.exists()) {
+    const existingData = existingSnap.data() as Record<string, any>;
+    const hasValidCreatedAt = isFirestoreTimestampLike(existingData.createdAt);
+    const hasRequiredFields =
+      existingData.id === safeId &&
+      existingData.scope === WORKSPACE_ID &&
+      typeof existingData.ownerUid === 'string' &&
+      existingData.ownerUid.trim().length > 0 &&
+      existingData.ownerUid.length <= 128 &&
+      typeof existingData.criadoEm === 'string' &&
+      existingData.criadoEm.length <= 64 &&
+      hasValidCreatedAt;
+
+    if (hasRequiredFields) {
+      const updatePayload: Record<string, unknown> = {
+        ...summaryFields,
+        updatedAt: serverTimestamp(),
+      };
+      if (!('requerenteCpfCnpj' in summaryFields) && 'requerenteCpfCnpj' in existingData) {
+        updatePayload.requerenteCpfCnpj = deleteField();
+      }
+      if (!('dgstResumo' in summaryFields) && 'dgstResumo' in existingData) {
+        updatePayload.dgstResumo = deleteField();
+      }
+      try {
+        await updateDoc(targetRef, updatePayload);
+        return;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, targetPath);
+      }
+    }
+
+    const repairedOwnerUid = clampStr(
+      (typeof existingData.ownerUid === 'string' && existingData.ownerUid.trim()) ||
+        record.ownerUid ||
+        uid,
+      128
+    );
+    const repairedCriadoEm = clampStr(
+      (typeof existingData.criadoEm === 'string' && existingData.criadoEm) ||
+        record.criadoEm ||
+        nowISO,
+      64
+    );
+    try {
+      await setDoc(targetRef, {
+        ...summaryFields,
+        id: safeId,
+        scope: WORKSPACE_ID,
+        ownerUid: repairedOwnerUid,
+        criadoEm: repairedCriadoEm,
+        createdAt: hasValidCreatedAt ? existingData.createdAt : serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, targetPath);
+    }
+  }
+
+  try {
+    await setDoc(targetRef, {
+      ...summaryFields,
+      id: safeId,
+      scope: WORKSPACE_ID,
+      ownerUid: clampStr(record.ownerUid || uid, 128),
+      criadoEm: clampStr(record.criadoEm || nowISO, 64),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, targetPath);
   }
 }
 
@@ -1475,62 +1536,120 @@ export async function saveNotificationToFirestore(
   record: BuildingNotification,
   isEditing: boolean,
   selectedYearFallback: string,
-  previousYearId?: string
+  _previousYearId?: string,
+  onExistingMerge?: (existing: BuildingNotification) => BuildingNotification
 ): Promise<BuildingNotification> {
   const safeId = sanitizeDocId(record.id);
-  const targetYear = inferAnoExercicio(record, selectedYearFallback);
   const nowISO = new Date().toISOString();
-
-  await ensureYearBucket(uid, targetYear);
-
-  const updatable = buildUpdatableNotificationFields(record, nowISO);
-  const targetPath = `workspaces/${WORKSPACE_ID}/years/${targetYear}/notifications/${safeId}`;
-  const targetRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', targetYear, 'notifications', safeId);
+  const targetRef = doc(db, 'workspaces', WORKSPACE_ID, 'processos', safeId);
+  const targetPath = `workspaces/${WORKSPACE_ID}/processos/${safeId}`;
 
   try {
-    if (isEditing && previousYearId && previousYearId !== targetYear) {
-      // Processo mudou de ano (ex: usuário corrigiu data de entrada de 2026 -> 2027)
-      const oldRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', previousYearId, 'notifications', safeId);
-      await updateNotificationDocWithRepair(
-        uid,
-        targetYear,
-        safeId,
-        updatable,
-        record,
-        nowISO
-      );
-      await deleteDoc(oldRef);
-    } else if (isEditing) {
-      await updateNotificationDocWithRepair(
-        uid,
-        targetYear,
-        safeId,
-        updatable,
-        record,
-        nowISO
-      );
+    let workingRecord = record;
+
+    // Se for criação com ID determinístico que já existe no V2, faz merge seguro com registro existente hidratado
+    if (!isEditing && onExistingMerge) {
+      const existingSnap = await getDocFromServer(targetRef).catch(() => getDoc(targetRef));
+      if (existingSnap.exists()) {
+        const baseExisting = fromFirestoreProcessoV2Doc(existingSnap.data(), safeId);
+        const hydratedExisting = await hydrateProcessoDetails(baseExisting, true);
+        workingRecord = onExistingMerge(hydratedExisting);
+      }
+    }
+
+    const targetYear = inferAnoExercicio(workingRecord, selectedYearFallback);
+    await ensureYearBucket(uid, targetYear);
+
+    const isUnhydratedEdit = workingRecord._hydrated === false;
+
+    let finalTotalHistorico = Math.max(
+      0,
+      workingRecord.totalHistorico ?? workingRecord.historico?.length ?? 0
+    );
+    let finalTemDossie =
+      Boolean(workingRecord.temDossieDgst) || hasHeavyDgstDossier(workingRecord.dadosDgst);
+    let finalDgstResumo = sanitizeDgstResumoMap(
+      workingRecord.dadosDgst || workingRecord.dgstResumo
+    );
+
+    if (!isUnhydratedEdit) {
+      const cleanLogs = sanitizeHistoricoArray(workingRecord.historico);
+      finalTotalHistorico = cleanLogs.length;
+      if (hasHeavyDgstDossier(workingRecord.dadosDgst)) {
+        finalTemDossie = true;
+        finalDgstResumo = sanitizeDgstResumoMap(workingRecord.dadosDgst);
+      }
     } else {
-      await setDoc(targetRef, {
-        ...updatable,
-        id: safeId,
-        scope: WORKSPACE_ID,
-        ownerUid: uid,
-        anoExercicio: targetYear,
-        criadoEm: clampStr(record.criadoEm || nowISO, 64),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      // Registro não hidratado: nunca apaga subcoleções existentes no servidor!
+      const existingSnap = await getDocFromServer(targetRef).catch(() => getDoc(targetRef));
+      if (existingSnap.exists()) {
+        const exData = existingSnap.data() as Record<string, any>;
+        if (typeof exData.totalHistorico === 'number') {
+          finalTotalHistorico = Math.max(
+            exData.totalHistorico,
+            workingRecord.historico?.length || 0
+          );
+        }
+        if (exData.temDossieDgst === true) {
+          finalTemDossie = true;
+        }
+        if (!finalDgstResumo && exData.dgstResumo) {
+          finalDgstResumo = exData.dgstResumo as DgstResumoData;
+        }
+      }
+    }
+
+    await upsertProcessoV2SummaryDoc(uid, safeId, targetYear, workingRecord, nowISO, {
+      totalHistorico: finalTotalHistorico,
+      temDossieDgst: finalTemDossie,
+      dgstResumo: finalDgstResumo,
+    });
+
+    if (!isUnhydratedEdit) {
+      const histRes = await syncHistoricoSubcollection(safeId, workingRecord.historico || [], true);
+      finalTotalHistorico = histRes.totalLogs;
+      if (hasHeavyDgstDossier(workingRecord.dadosDgst)) {
+        await syncDossieDgstSubcollection(safeId, workingRecord.dadosDgst);
+      }
+    } else {
+      // Se um novo log ou novo dadosDgst foi adicionado em um registro não hidratado, faz append/merge seguro
+      if (Array.isArray(workingRecord.historico) && workingRecord.historico.length > 0) {
+        const histRes = await syncHistoricoSubcollection(safeId, workingRecord.historico, false);
+        if (histRes.totalLogs !== finalTotalHistorico) {
+          finalTotalHistorico = histRes.totalLogs;
+          await updateDoc(targetRef, {
+            totalHistorico: finalTotalHistorico,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      if (hasHeavyDgstDossier(workingRecord.dadosDgst)) {
+        const dgstRef = doc(db, 'workspaces', WORKSPACE_ID, 'processos', safeId, 'dossie', 'dgst');
+        const exDgstSnap = await getDocFromServer(dgstRef).catch(() => getDoc(dgstRef));
+        const mergedDgst = exDgstSnap.exists()
+          ? { ...(exDgstSnap.data() as DgstDossierData), ...(workingRecord.dadosDgst || {}) }
+          : workingRecord.dadosDgst;
+        await syncDossieDgstSubcollection(safeId, mergedDgst);
+      }
     }
 
     return {
-      ...record,
+      ...workingRecord,
       id: safeId,
       scope: WORKSPACE_ID,
-      ownerUid: record.ownerUid || uid,
+      ownerUid: workingRecord.ownerUid || uid,
       anoExercicio: targetYear,
-      atualizadoEm: String(updatable.atualizadoEm),
+      schemaVersion: 2,
+      totalHistorico: finalTotalHistorico,
+      temDossieDgst: finalTemDossie,
+      ...(finalDgstResumo ? { dgstResumo: finalDgstResumo } : {}),
+      _sourceVersion: 2,
+      atualizadoEm: clampStr(workingRecord.atualizadoEm || nowISO, 64),
     };
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('{"error":')) {
+      throw error;
+    }
     handleFirestoreError(error, isEditing ? OperationType.UPDATE : OperationType.CREATE, targetPath);
   }
 }
@@ -1543,37 +1662,29 @@ export async function toggleHideNotificationInFirestore(
 ): Promise<void> {
   const safeId = sanitizeDocId(record.id);
   const yearId = inferAnoExercicio(record, fallbackYear);
-  const path = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications/${safeId}`;
-  const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications', safeId);
+  const path = `workspaces/${WORKSPACE_ID}/processos/${safeId}`;
+  const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'processos', safeId);
   const nowISO = new Date().toISOString();
+
   try {
-    await updateDoc(docRef, {
-      oculto: willHide,
-      atualizadoEm: nowISO,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    const code = (error as { code?: string })?.code;
-    const msg = error instanceof Error ? error.message : String(error);
-    if (
-      code === 'permission-denied' ||
-      code === 'not-found' ||
-      msg.includes('Missing or insufficient permissions') ||
-      msg.includes('No document to update')
-    ) {
-      try {
-        await auth.currentUser?.getIdToken(true).catch(() => undefined);
-        await ensureYearBucket(uid, yearId);
-        const updatable = buildUpdatableNotificationFields(
-          { ...record, oculto: willHide },
-          nowISO
-        );
-        await updateNotificationDocWithRepair(uid, yearId, safeId, updatable, record, nowISO);
-        return;
-      } catch (repairError) {
-        handleFirestoreError(repairError, OperationType.UPDATE, path);
-      }
+    const snap = await getDocFromServer(docRef).catch(() => getDoc(docRef));
+    if (snap.exists()) {
+      await updateDoc(docRef, {
+        oculto: willHide,
+        atualizadoEm: nowISO,
+        updatedAt: serverTimestamp(),
+      });
+      return;
     }
+
+    // Se só existia na V1, promove para V2 com oculto atualizado
+    await saveNotificationToFirestore(
+      uid,
+      { ...record, oculto: willHide, atualizadoEm: nowISO },
+      false,
+      yearId
+    );
+  } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -1586,60 +1697,47 @@ export async function updateHistoricoAndDetailsInFirestore(
 ): Promise<void> {
   const safeId = sanitizeDocId(record.id);
   const yearId = inferAnoExercicio(record, fallbackYear);
-  const path = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications/${safeId}`;
-  const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications', safeId);
+  const path = `workspaces/${WORKSPACE_ID}/processos/${safeId}`;
+  const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'processos', safeId);
   const nowISO = new Date().toISOString();
+
   try {
+    let finalLogs = newHistorico;
+    if (record._hydrated === false) {
+      const hydrated = await hydrateProcessoDetails(record, true);
+      const existingIds = new Set(hydrated.historico.map((h) => h.id));
+      const newOnes = newHistorico.filter((h) => !existingIds.has(h.id));
+      finalLogs = [...newOnes, ...hydrated.historico];
+    }
+
+    const snap = await getDocFromServer(docRef).catch(() => getDoc(docRef));
+    if (!snap.exists()) {
+      await saveNotificationToFirestore(
+        uid,
+        { ...record, historico: finalLogs, atualizadoEm: nowISO, _hydrated: true },
+        false,
+        yearId
+      );
+      return;
+    }
+
+    await syncHistoricoSubcollection(safeId, finalLogs, true);
     await updateDoc(docRef, {
-      historico: sanitizeHistorico(newHistorico),
       detalhesSST: sanitizeDetalhesSST(record.detalhesSST),
+      totalHistorico: Math.min(5000, finalLogs.length),
       atualizadoEm: nowISO,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    const code = (error as { code?: string })?.code;
-    const msg = error instanceof Error ? error.message : String(error);
-    if (
-      code === 'permission-denied' ||
-      code === 'not-found' ||
-      msg.includes('Missing or insufficient permissions') ||
-      msg.includes('No document to update')
-    ) {
-      try {
-        await auth.currentUser?.getIdToken(true).catch(() => undefined);
-        await ensureYearBucket(uid, yearId);
-        const updatable = buildUpdatableNotificationFields(
-          { ...record, historico: newHistorico },
-          nowISO
-        );
-        await updateNotificationDocWithRepair(uid, yearId, safeId, updatable, record, nowISO);
-        return;
-      } catch (repairError) {
-        handleFirestoreError(repairError, OperationType.UPDATE, path);
-      }
-    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
-export async function deleteNotificationFromFirestore(
-  _uid: string,
-  record: BuildingNotification,
-  fallbackYear: string
+async function deleteDocRefsInBatches(
+  refs: ReturnType<typeof doc>[],
+  logPath: string
 ): Promise<void> {
-  const safeId = sanitizeDocId(record.id);
-  const yearId = inferAnoExercicio(record, fallbackYear);
-  const path = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications/${safeId}`;
-  const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications', safeId);
-  try {
-    await deleteDoc(docRef);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-async function deleteDocRefsInBatches(refs: ReturnType<typeof doc>[], logPath: string): Promise<void> {
-  const CHUNK_SIZE = 30;
+  const CHUNK_SIZE = 300;
   for (let i = 0; i < refs.length; i += CHUNK_SIZE) {
     const chunk = refs.slice(i, i + CHUNK_SIZE);
     const batch = writeBatch(db);
@@ -1652,6 +1750,51 @@ async function deleteDocRefsInBatches(refs: ReturnType<typeof doc>[], logPath: s
   }
 }
 
+async function deleteProcessoSubcollectionsV2(processoId: string): Promise<void> {
+  const histSnap = await getDocsFromServer(
+    query(
+      collection(db, 'workspaces', WORKSPACE_ID, 'processos', processoId, 'historico'),
+      where('scope', '==', WORKSPACE_ID)
+    )
+  ).catch(() =>
+    getDocs(
+      query(
+        collection(db, 'workspaces', WORKSPACE_ID, 'processos', processoId, 'historico'),
+        where('scope', '==', WORKSPACE_ID)
+      )
+    )
+  );
+  if (!histSnap.empty) {
+    await deleteDocRefsInBatches(
+      histSnap.docs.map((d) => d.ref),
+      `workspaces/${WORKSPACE_ID}/processos/${processoId}/historico`
+    );
+  }
+
+  const dgstRef = doc(db, 'workspaces', WORKSPACE_ID, 'processos', processoId, 'dossie', 'dgst');
+  await deleteDoc(dgstRef).catch(() => undefined);
+}
+
+export async function deleteNotificationFromFirestore(
+  _uid: string,
+  record: BuildingNotification,
+  fallbackYear: string
+): Promise<void> {
+  const safeId = sanitizeDocId(record.id);
+  const yearId = inferAnoExercicio(record, fallbackYear);
+  const pathV2 = `workspaces/${WORKSPACE_ID}/processos/${safeId}`;
+  const docRefV2 = doc(db, 'workspaces', WORKSPACE_ID, 'processos', safeId);
+  const docRefV1 = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications', safeId);
+
+  try {
+    await deleteProcessoSubcollectionsV2(safeId);
+    await deleteDoc(docRefV2).catch(() => undefined);
+    await deleteDoc(docRefV1).catch(() => undefined);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, pathV2);
+  }
+}
+
 export async function clearYearNotificationsInFirestore(
   _uid: string,
   yearsToClear: string[]
@@ -1659,22 +1802,39 @@ export async function clearYearNotificationsInFirestore(
   let totalDeleted = 0;
   for (const yearId of yearsToClear) {
     if (!/^\d{4}$/.test(yearId)) continue;
-    const path = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications`;
+    const pathV2 = `workspaces/${WORKSPACE_ID}/processos`;
     try {
-      const q = query(
+      const qV2 = query(
+        collection(db, 'workspaces', WORKSPACE_ID, 'processos'),
+        where('scope', '==', WORKSPACE_ID),
+        where('anoExercicio', '==', yearId)
+      );
+      const snapV2 = await getDocsFromServer(qV2).catch(() => getDocs(qV2));
+      for (const d of snapV2.docs) {
+        await deleteProcessoSubcollectionsV2(d.id);
+      }
+      if (!snapV2.empty) {
+        await deleteDocRefsInBatches(
+          snapV2.docs.map((d) => d.ref),
+          pathV2
+        );
+        totalDeleted += snapV2.size;
+      }
+
+      // Remove também cópias legadas V1 para o mesmo exercício evitando ressuscitação em leitura dupla
+      const qV1 = query(
         collection(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications'),
         where('scope', '==', WORKSPACE_ID)
       );
-      const snap = await getDocs(q);
-      if (!snap.empty) {
+      const snapV1 = await getDocs(qV1).catch(() => null);
+      if (snapV1 && !snapV1.empty) {
         await deleteDocRefsInBatches(
-          snap.docs.map((d) => d.ref),
-          path
+          snapV1.docs.map((d) => d.ref),
+          `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications`
         );
-        totalDeleted += snap.size;
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, path);
+      handleFirestoreError(error, OperationType.DELETE, pathV2);
     }
   }
   return totalDeleted;
@@ -1691,7 +1851,6 @@ export async function batchImportNotificationsToFirestore(
     ? targetYearScope
     : String(new Date().getFullYear());
 
-  // Agrupa os registros por ano de exercício
   const byYear = new Map<string, BuildingNotification[]>();
   for (const item of items) {
     const yearId = inferAnoExercicio(item, fallbackYear);
@@ -1702,12 +1861,10 @@ export async function batchImportNotificationsToFirestore(
 
   const yearsTouched = Array.from(byYear.keys()).sort();
 
-  // Garante existência dos contêineres de ano antes de gravar
   for (const yearId of yearsTouched) {
     await ensureYearBucket(uid, yearId);
   }
 
-  // Se replaceExisting === true, limpa os documentos existentes dos anos afetados (ou do ano selecionado)
   if (replaceExisting) {
     const yearsToWipe = new Set<string>(yearsTouched);
     if (/^\d{4}$/.test(targetYearScope)) {
@@ -1716,7 +1873,6 @@ export async function batchImportNotificationsToFirestore(
     await clearYearNotificationsInFirestore(uid, Array.from(yearsToWipe));
   }
 
-  // Mapa para preservar IDs/createdAt quando for importação em modo "Mesclar / Adicionar"
   const existingByYearAndNum = new Map<string, BuildingNotification>();
   if (!replaceExisting) {
     for (const rec of existingRecords) {
@@ -1725,8 +1881,7 @@ export async function batchImportNotificationsToFirestore(
     }
   }
 
-  const CONCURRENCY = 8;
-  const nowISO = new Date().toISOString();
+  const CONCURRENCY = 6;
   const usedDocIds = new Set<string>();
 
   for (const [yearId, yearItems] of byYear.entries()) {
@@ -1746,44 +1901,20 @@ export async function batchImportNotificationsToFirestore(
       }
       usedDocIds.add(`${yearId}::${docId}`);
 
-      const docPath = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications/${docId}`;
-      const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications', docId);
-      const updatable = buildUpdatableNotificationFields(rawItem, nowISO);
       const shouldUpdate = Boolean(existingMatch && !usedDocIds.has(`updated::${yearId}::${docId}`));
       if (shouldUpdate) {
         usedDocIds.add(`updated::${yearId}::${docId}`);
       }
 
+      const itemToSave: BuildingNotification = {
+        ...rawItem,
+        id: docId,
+        anoExercicio: yearId,
+        _hydrated: rawItem._hydrated !== false,
+      };
+
       writeTasks.push(async () => {
-        try {
-          if (shouldUpdate) {
-            await updateNotificationDocWithRepair(
-              uid,
-              yearId,
-              docId,
-              updatable,
-              rawItem,
-              nowISO
-            );
-          } else {
-            await setDoc(docRef, {
-              ...updatable,
-              id: docId,
-              scope: WORKSPACE_ID,
-              ownerUid: uid,
-              anoExercicio: yearId,
-              criadoEm: clampStr(rawItem.criadoEm || nowISO, 64),
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
-        } catch (error) {
-          handleFirestoreError(
-            error,
-            shouldUpdate ? OperationType.UPDATE : OperationType.CREATE,
-            docPath
-          );
-        }
+        await saveNotificationToFirestore(uid, itemToSave, shouldUpdate, yearId, yearId);
       });
     }
 
@@ -1820,25 +1951,22 @@ export async function syncDgstCorrelationToFirestore(
 
   const total = updates.length + creates.length;
   let completed = 0;
-  const CONCURRENCY = 8;
-  const nowISO = new Date().toISOString();
-
+  const CONCURRENCY = 6;
   const tasks: Array<() => Promise<void>> = [];
 
   for (const record of updates) {
     const safeId = sanitizeDocId(record.id);
     const yearId = inferAnoExercicio(record, fallbackYear);
-    const docPath = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications/${safeId}`;
-    const updatable = buildUpdatableNotificationFields(record, nowISO);
-
     tasks.push(async () => {
-      try {
-        await updateNotificationDocWithRepair(uid, yearId, safeId, updatable, record, nowISO);
-        completed += 1;
-        onProgress?.(completed, total);
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, docPath);
-      }
+      await saveNotificationToFirestore(
+        uid,
+        { ...record, id: safeId, anoExercicio: yearId },
+        true,
+        yearId,
+        yearId
+      );
+      completed += 1;
+      onProgress?.(completed, total);
     });
   }
 
@@ -1851,27 +1979,15 @@ export async function syncDgstCorrelationToFirestore(
     }
     usedNewIds.add(`${yearId}::${safeId}`);
 
-    const docPath = `workspaces/${WORKSPACE_ID}/years/${yearId}/notifications/${safeId}`;
-    const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'years', yearId, 'notifications', safeId);
-    const updatable = buildUpdatableNotificationFields(record, nowISO);
-
     tasks.push(async () => {
-      try {
-        await setDoc(docRef, {
-          ...updatable,
-          id: safeId,
-          scope: WORKSPACE_ID,
-          ownerUid: uid,
-          anoExercicio: yearId,
-          criadoEm: clampStr(record.criadoEm || nowISO, 64),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        completed += 1;
-        onProgress?.(completed, total);
-      } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, docPath);
-      }
+      await saveNotificationToFirestore(
+        uid,
+        { ...record, id: safeId, anoExercicio: yearId },
+        false,
+        yearId
+      );
+      completed += 1;
+      onProgress?.(completed, total);
     });
   }
 
@@ -1884,5 +2000,293 @@ export async function syncDgstCorrelationToFirestore(
     updatedCount: updates.length,
     createdCount: creates.length,
     yearsTouched,
+  };
+}
+
+export interface FirestoreCollectionCheck {
+  label: string;
+  path: string;
+  count: number;
+  error?: string;
+}
+
+export interface FirestoreDiagnosticReport {
+  checkedAt: string;
+  uid: string;
+  userDocExists: boolean;
+  userDocError?: string;
+  yearsFound: string[];
+  checks: FirestoreCollectionCheck[];
+  bravoRg54444Exists?: boolean | null;
+}
+
+export async function runFirestoreDiagnostic(
+  uid: string,
+  isAdmin: boolean
+): Promise<FirestoreDiagnosticReport> {
+  const checks: FirestoreCollectionCheck[] = [];
+  let userDocExists = false;
+  let userDocError: string | undefined;
+
+  if (auth.currentUser && auth.currentUser.uid === uid) {
+    try {
+      const userSnap = await getDocFromServer(doc(db, 'users', uid));
+      userDocExists = userSnap.exists();
+    } catch (err) {
+      userDocError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  const yearsSet = new Set<string>();
+
+  try {
+    const v2ProcSnap = await getDocsFromServer(
+      query(collection(db, 'workspaces', WORKSPACE_ID, 'processos'), where('scope', '==', WORKSPACE_ID))
+    );
+    v2ProcSnap.docs.forEach((d) => {
+      const y = String(d.data()?.anoExercicio || '');
+      if (/^\d{4}$/.test(y)) yearsSet.add(y);
+    });
+    checks.push({
+      label: 'V2 · Processos (Unificados)',
+      path: `workspaces/${WORKSPACE_ID}/processos`,
+      count: v2ProcSnap.size,
+    });
+  } catch (err) {
+    checks.push({
+      label: 'V2 · Processos (Unificados)',
+      path: `workspaces/${WORKSPACE_ID}/processos`,
+      count: 0,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  try {
+    const kpiSnap = await getDocsFromServer(
+      query(
+        collection(db, 'workspaces', WORKSPACE_ID, 'estatisticasAnuais'),
+        where('scope', '==', WORKSPACE_ID)
+      )
+    );
+    kpiSnap.docs.forEach((d) => {
+      const y = String(d.data()?.ano || d.id);
+      if (/^\d{4}$/.test(y)) yearsSet.add(y);
+    });
+    checks.push({
+      label: 'V2 · Estatísticas Anuais',
+      path: `workspaces/${WORKSPACE_ID}/estatisticasAnuais`,
+      count: kpiSnap.size,
+    });
+  } catch (err) {
+    checks.push({
+      label: 'V2 · Estatísticas Anuais',
+      path: `workspaces/${WORKSPACE_ID}/estatisticasAnuais`,
+      count: 0,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  try {
+    const v2MinSnap = await getDocsFromServer(
+      query(collection(db, 'workspaces', WORKSPACE_ID, 'minutas'), where('scope', '==', WORKSPACE_ID))
+    );
+    checks.push({
+      label: 'V2 · Minutas Unificadas',
+      path: `workspaces/${WORKSPACE_ID}/minutas`,
+      count: v2MinSnap.size,
+    });
+  } catch (err) {
+    checks.push({
+      label: 'V2 · Minutas Unificadas',
+      path: `workspaces/${WORKSPACE_ID}/minutas`,
+      count: 0,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  try {
+    const v2ModSnap = await getDocsFromServer(
+      query(collection(db, 'workspaces', WORKSPACE_ID, 'modelos'), where('scope', '==', WORKSPACE_ID))
+    );
+    checks.push({
+      label: 'V2 · Modelos Unificados',
+      path: `workspaces/${WORKSPACE_ID}/modelos`,
+      count: v2ModSnap.size,
+    });
+  } catch (err) {
+    checks.push({
+      label: 'V2 · Modelos Unificados',
+      path: `workspaces/${WORKSPACE_ID}/modelos`,
+      count: 0,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  try {
+    const fiscSnap = await getDocsFromServer(
+      query(
+        collection(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes'),
+        where('scope', '==', WORKSPACE_ID)
+      )
+    );
+    checks.push({
+      label: 'Fiscalizações',
+      path: `workspaces/${WORKSPACE_ID}/fiscalizacoes`,
+      count: fiscSnap.size,
+    });
+  } catch (err) {
+    checks.push({
+      label: 'Fiscalizações',
+      path: `workspaces/${WORKSPACE_ID}/fiscalizacoes`,
+      count: 0,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  // Checagem das coleções legadas V1 para transparência durante leitura dupla
+  let legacyYears: string[] = [];
+  try {
+    const yearsSnap = await getDocsFromServer(
+      query(collection(db, 'workspaces', WORKSPACE_ID, 'years'), where('scope', '==', WORKSPACE_ID))
+    );
+    legacyYears = yearsSnap.docs
+      .map((d) => String(d.data()?.year || d.id))
+      .filter((y) => /^\d{4}$/.test(y))
+      .sort();
+    legacyYears.forEach((y) => yearsSet.add(y));
+    checks.push({
+      label: 'V1 Legado · Anos (years)',
+      path: `workspaces/${WORKSPACE_ID}/years`,
+      count: yearsSnap.size,
+    });
+  } catch (err) {
+    checks.push({
+      label: 'V1 Legado · Anos (years)',
+      path: `workspaces/${WORKSPACE_ID}/years`,
+      count: 0,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  for (const yr of legacyYears) {
+    const path = `workspaces/${WORKSPACE_ID}/years/${yr}/notifications`;
+    try {
+      const snap = await getDocsFromServer(
+        query(
+          collection(db, 'workspaces', WORKSPACE_ID, 'years', yr, 'notifications'),
+          where('scope', '==', WORKSPACE_ID)
+        )
+      );
+      checks.push({
+        label: `V1 Legado · Processos ${yr}`,
+        path,
+        count: snap.size,
+      });
+    } catch (err) {
+      checks.push({
+        label: `V1 Legado · Processos ${yr}`,
+        path,
+        count: 0,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  try {
+    const tplSnap = await getDocsFromServer(
+      query(
+        collection(db, 'workspaces', WORKSPACE_ID, 'textTemplates'),
+        where('scope', '==', WORKSPACE_ID)
+      )
+    );
+    checks.push({
+      label: 'V1 Legado · Textos DGST',
+      path: `workspaces/${WORKSPACE_ID}/textTemplates`,
+      count: tplSnap.size,
+    });
+  } catch (err) {
+    checks.push({
+      label: 'V1 Legado · Textos DGST',
+      path: `workspaces/${WORKSPACE_ID}/textTemplates`,
+      count: 0,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  try {
+    const funSnap = await getDocsFromServer(
+      query(
+        collection(db, 'workspaces', WORKSPACE_ID, 'funesbomTemplates'),
+        where('scope', '==', WORKSPACE_ID)
+      )
+    );
+    checks.push({
+      label: 'V1 Legado · FUNESBOM',
+      path: `workspaces/${WORKSPACE_ID}/funesbomTemplates`,
+      count: funSnap.size,
+    });
+  } catch (err) {
+    checks.push({
+      label: 'V1 Legado · FUNESBOM',
+      path: `workspaces/${WORKSPACE_ID}/funesbomTemplates`,
+      count: 0,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  try {
+    const minAndSnap = await getDocsFromServer(
+      query(collection(db, 'minutasAndamento'), where('scope', '==', WORKSPACE_ID))
+    );
+    checks.push({
+      label: 'V1 Legado · minutasAndamento',
+      path: 'minutasAndamento',
+      count: minAndSnap.size,
+    });
+  } catch (err) {
+    checks.push({
+      label: 'V1 Legado · minutasAndamento',
+      path: 'minutasAndamento',
+      count: 0,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  try {
+    const minVisSnap = await getDocsFromServer(
+      query(collection(db, 'minutasVistoria'), where('scope', '==', WORKSPACE_ID))
+    );
+    checks.push({
+      label: 'V1 Legado · minutasVistoria',
+      path: 'minutasVistoria',
+      count: minVisSnap.size,
+    });
+  } catch (err) {
+    checks.push({
+      label: 'V1 Legado · minutasVistoria',
+      path: 'minutasVistoria',
+      count: 0,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  let bravoRg54444Exists: boolean | null | undefined;
+  if (auth.currentUser && isAdmin && uid !== 'rg:54444') {
+    try {
+      const rgSnap = await getDocFromServer(doc(db, 'users', 'rg:54444'));
+      bravoRg54444Exists = rgSnap.exists();
+    } catch {
+      bravoRg54444Exists = null;
+    }
+  }
+
+  return {
+    checkedAt: new Date().toLocaleTimeString('pt-BR'),
+    uid,
+    userDocExists,
+    userDocError,
+    yearsFound: Array.from(yearsSet).sort(),
+    checks,
+    bravoRg54444Exists,
   };
 }

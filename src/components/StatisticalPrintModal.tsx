@@ -70,6 +70,9 @@ export const StatisticalPrintModal: React.FC<StatisticalPrintModalProps> = ({
   const emptyMessage =
     labels?.emptyMessage ||
     `Sem registros encontrados para ${officialTitle} / ${reportYear}.`;
+  const periodSubtitle = labels?.periodSubtitle || `${officialTitle} / ${reportYear}`;
+  const formatColLabel =
+    labels?.columnLabelFormatter || ((col: number) => MONTH_ABBR[col] || String(col));
 
   const [options, setOptions] = useState<PrintStudioOptions>({
     order: 'table-first',
@@ -191,7 +194,7 @@ export const StatisticalPrintModal: React.FC<StatisticalPrintModalProps> = ({
               {reportTitle}
             </p>
             <p className="text-xs font-bold text-slate-700 uppercase">
-              {officialTitle} / {reportYear}
+              {periodSubtitle}
             </p>
           </div>
         </div>
@@ -201,7 +204,7 @@ export const StatisticalPrintModal: React.FC<StatisticalPrintModalProps> = ({
             {reportTitle}
           </p>
           <p className="text-xs font-bold text-slate-700 uppercase">
-            {officialTitle} / {reportYear}
+            {periodSubtitle}
           </p>
         </div>
       )}
@@ -218,7 +221,7 @@ export const StatisticalPrintModal: React.FC<StatisticalPrintModalProps> = ({
                   key={m}
                   className="border border-slate-800 py-2 px-2.5 text-center font-bold uppercase w-16"
                 >
-                  {MONTH_ABBR[m]}
+                  {formatColLabel(m)}
                 </th>
               ))}
               <th className="border border-slate-800 py-2 px-2.5 text-center font-bold uppercase w-20">
@@ -308,7 +311,7 @@ export const StatisticalPrintModal: React.FC<StatisticalPrintModalProps> = ({
           {chartTitle}
         </h3>
         <p className="text-xs sm:text-sm font-bold text-slate-700 uppercase">
-          {officialTitle} / {reportYear}
+          {periodSubtitle}
         </p>
       </div>
 
@@ -330,7 +333,7 @@ export const StatisticalPrintModal: React.FC<StatisticalPrintModalProps> = ({
                     className="w-3 h-3 rounded-xs shrink-0"
                     style={{ backgroundColor: color }}
                   />
-                  <span>{MONTH_ABBR[m]}</span>
+                  <span>{formatColLabel(m)}</span>
                 </span>
               );
             })}
@@ -481,7 +484,7 @@ export const StatisticalPrintModal: React.FC<StatisticalPrintModalProps> = ({
                 Ambiente de Impressão — Quadro + Gráfico Estatístico
               </h3>
               <p className="text-[11px] text-slate-300">
-                Organize a ordem, orientação e componentes do relatório antes de imprimir ou gerar o PDF ({officialTitle} / {reportYear})
+                Organize a ordem, orientação e componentes do relatório antes de imprimir ou gerar o PDF ({periodSubtitle})
               </p>
             </div>
           </div>

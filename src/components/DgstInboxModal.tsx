@@ -51,6 +51,21 @@ export interface DgstActivityLogItem {
   changes: string[];
 }
 
+export interface DgstConfirmActionResult {
+  ok: boolean;
+  createdCount: number;
+  failedCount: number;
+  title: string;
+  detail?: string;
+}
+
+export interface DgstBatchProgress {
+  done: number;
+  total: number;
+  created: number;
+  failed: number;
+}
+
 interface DgstInboxModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -61,13 +76,14 @@ interface DgstInboxModalProps {
   onConfirmCreateNew: (
     group: PendingNewDgstGroup,
     overrides: { tipoProcesso: string; localizacao: string }
-  ) => Promise<void>;
+  ) => Promise<DgstConfirmActionResult | void>;
   onConfirmCreateNewBatch?: (
     items: Array<{
       group: PendingNewDgstGroup;
       overrides: { tipoProcesso: string; localizacao: string };
-    }>
-  ) => Promise<void>;
+    }>,
+    onProgress?: (progress: DgstBatchProgress) => void
+  ) => Promise<DgstConfirmActionResult | void>;
   onLinkToExisting: (
     group: PendingNewDgstGroup,
     target: BuildingNotification
@@ -98,6 +114,12 @@ export const DgstInboxModal: React.FC<DgstInboxModalProps> = ({
   );
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [isBulkBusy, setIsBulkBusy] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<DgstBatchProgress | null>(null);
+  const [actionNotice, setActionNotice] = useState<{
+    type: 'success' | 'warning' | 'error';
+    title: string;
+    detail?: string;
+  } | null>(null);
   const [excludedKeys, setExcludedKeys] = useState<Record<string, boolean>>({});
   const [overridesByKey, setOverridesByKey] = useState<
     Record<string, { tipoProcesso: string; localizacao: string }>
@@ -194,20 +216,72 @@ export const DgstInboxModal: React.FC<DgstInboxModalProps> = ({
   const handleConfirmSelectedBatch = async () => {
     if (selectedGroups.length === 0 || isBulkBusy || busyKey) return;
     setIsBulkBusy(true);
+    setActionNotice(null);
+    setBatchProgress({ done: 0, total: selectedGroups.length, created: 0, failed: 0 });
     try {
       const items = selectedGroups.map((group) => ({
         group,
         overrides: getGroupOverrides(group),
       }));
       if (onConfirmCreateNewBatch) {
-        await onConfirmCreateNewBatch(items);
-      } else {
-        for (const item of items) {
-          await onConfirmCreateNew(item.group, item.overrides);
+        const res = await onConfirmCreateNewBatch(items, (prog) => {
+          setBatchProgress(prog);
+        });
+        if (res) {
+          setActionNotice({
+            type: res.ok ? (res.failedCount > 0 ? 'warning' : 'success') : 'error',
+            title: res.title,
+            detail: res.detail,
+          });
+        } else {
+          setActionNotice({
+            type: 'success',
+            title: `Pronto! ${items.length} processo(s) cadastrado(s)!`,
+            detail: 'Todos os processos selecionados foram salvos no Firestore.',
+          });
         }
+      } else {
+        let created = 0;
+        let failed = 0;
+        for (const item of items) {
+          try {
+            const singleRes = await onConfirmCreateNew(item.group, item.overrides);
+            if (singleRes && !singleRes.ok) {
+              failed++;
+            } else {
+              created++;
+            }
+          } catch {
+            failed++;
+          }
+          setBatchProgress({
+            done: created + failed,
+            total: items.length,
+            created,
+            failed,
+          });
+        }
+        setActionNotice({
+          type: created > 0 ? (failed > 0 ? 'warning' : 'success') : 'error',
+          title:
+            created > 0
+              ? `Pronto! ${created} processo(s) cadastrado(s)!`
+              : 'Erro ao cadastrar processos selecionados',
+          detail:
+            failed > 0
+              ? `${failed} item(ns) não pôde(puderam) ser salvo(s) e permanece(m) na lista.`
+              : 'Todos os processos selecionados foram salvos no Firestore.',
+        });
       }
+    } catch (err) {
+      setActionNotice({
+        type: 'error',
+        title: 'Erro ao cadastrar processos em lote',
+        detail: err instanceof Error ? err.message : 'Falha inesperada ao salvar no Firestore.',
+      });
     } finally {
       setIsBulkBusy(false);
+      setBatchProgress(null);
     }
   };
 
@@ -347,6 +421,45 @@ export const DgstInboxModal: React.FC<DgstInboxModalProps> = ({
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
           {activeTab === 'pendentes' && (
             <>
+              {actionNotice && (
+                <div
+                  role="status"
+                  className={`rounded-xl border px-4 py-3 flex items-start justify-between gap-3 text-xs ${
+                    actionNotice.type === 'success'
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                      : actionNotice.type === 'warning'
+                      ? 'bg-amber-50 border-amber-300 text-amber-950'
+                      : 'bg-rose-50 border-rose-300 text-rose-950'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    {actionNotice.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          actionNotice.type === 'warning' ? 'text-amber-700' : 'text-rose-700'
+                        }`}
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-bold">{actionNotice.title}</div>
+                      {actionNotice.detail && (
+                        <div className="mt-0.5 opacity-90">{actionNotice.detail}</div>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActionNotice(null)}
+                    className="p-1 rounded hover:bg-black/5 shrink-0 cursor-pointer"
+                    aria-label="Fechar aviso"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               {pendingGroups.length === 0 ? (
                 <div className="border border-slate-200 rounded-xl p-10 text-center space-y-3 bg-slate-50/50">
                   <CheckCircle2 className="w-10 h-10 text-emerald-600 mx-auto" />
@@ -407,7 +520,9 @@ export const DgstInboxModal: React.FC<DgstInboxModalProps> = ({
                       )}
                       <span>
                         {isBulkBusy
-                          ? `Cadastrando (${selectedGroups.length})...`
+                          ? batchProgress
+                            ? `Cadastrando ${batchProgress.done}/${batchProgress.total}...`
+                            : `Cadastrando (${selectedGroups.length})...`
                           : allSelected
                           ? `Confirmar e Cadastrar Todos (${pendingGroups.length})`
                           : `Confirmar e Cadastrar Selecionados (${selectedGroups.length})`}
@@ -479,8 +594,31 @@ export const DgstInboxModal: React.FC<DgstInboxModalProps> = ({
                               disabled={isBusy}
                               onClick={async () => {
                                 setBusyKey(group.groupKey);
+                                setActionNotice(null);
                                 try {
-                                  await onConfirmCreateNew(group, ov);
+                                  const res = await onConfirmCreateNew(group, ov);
+                                  if (res) {
+                                    setActionNotice({
+                                      type: res.ok ? 'success' : 'error',
+                                      title: res.title,
+                                      detail: res.detail,
+                                    });
+                                  } else {
+                                    setActionNotice({
+                                      type: 'success',
+                                      title: `Pronto! Processo ${procDisplay} cadastrado!`,
+                                      detail: 'Salvo no Firestore com sucesso.',
+                                    });
+                                  }
+                                } catch (err) {
+                                  setActionNotice({
+                                    type: 'error',
+                                    title: `Erro ao cadastrar ${procDisplay}`,
+                                    detail:
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Não foi possível salvar no Firestore.',
+                                  });
                                 } finally {
                                   setBusyKey(null);
                                 }
@@ -492,7 +630,11 @@ export const DgstInboxModal: React.FC<DgstInboxModalProps> = ({
                               ) : (
                                 <CheckCircle2 className="w-3.5 h-3.5" />
                               )}
-                              <span>Confirmar e Cadastrar</span>
+                              <span>
+                                {busyKey === group.groupKey
+                                  ? 'Cadastrando...'
+                                  : 'Confirmar e Cadastrar'}
+                              </span>
                             </button>
 
                             <button

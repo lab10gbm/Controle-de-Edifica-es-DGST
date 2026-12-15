@@ -119,14 +119,41 @@ export interface DgstDossierData {
   ultimaSincronizacao?: string;
 }
 
+export interface DgstResumoData {
+  daem?: string;
+  daemRetificado?: string;
+  analistaCompleto?: string;
+  vistoriador?: string;
+  tipoDocumentoGerado?: string;
+  statusPortal?: string;
+  ultimaSincronizacao?: string;
+  pdfTitulo?: string;
+}
+
+export interface ResumoAnualKPI {
+  id: string; // YYYY
+  scope: string;
+  ano: string;
+  totalProcessos: number;
+  totalFiscalizacoes: number;
+  notificacoesAtivas: number;
+  autosInfracao: number;
+  vencidos: number;
+  encerrados: number;
+  migradoV2Count?: number;
+  atualizadoEm: string;
+}
+
 export interface BuildingNotification {
   id: string;
   numero: number;
   processo?: string; // 5 dígitos, ex: "00075"
+  processoNormalizado?: string; // Ex: E27/00075/11220/2026
   codigoDocumento: string; // Ex: NOT-10GBM-2026/001
   edificacao: string; // REQUERENTE / Edificação
   requerente?: string; // REQUERENTE
   requerenteCpfCnpj?: string; // CPF ou CNPJ do Requerente
+  cpfCnpjLimpo?: string; // Apenas dígitos do CPF/CNPJ para indexação
   tipoProcesso?: string; // TIPO (ex: Certificado de Aprovação, Notificação, Auto de Vistoria)
   origem?: string; // ORIGEM (ex: ANGRA DOS REIS, SST 10º GBM)
   status: StatusType;
@@ -134,8 +161,10 @@ export interface BuildingNotification {
   obm: string; // Ex: 10º GBM - ANGRA DOS REIS
   dataExpedicao: string; // YYYY-MM-DD (Data de Entrada / Expedição)
   dataEntrada?: string; // YYYY-MM-DD
+  dataEntradaISO?: string; // YYYY-MM-DD normalizado para ordenação no Firestore
   dataValidade: string | null; // YYYY-MM-DD or null (Data Trâmite / Validade)
   dataTramite?: string | null; // YYYY-MM-DD
+  dataTramiteISO?: string | null; // YYYY-MM-DD normalizado
   oculto: boolean;
   
   // Detalhes completos extraídos da planilha de controle SST
@@ -143,6 +172,9 @@ export interface BuildingNotification {
 
   // Dossiê completo extraído das 3 telas do portal DGST (DAEM, Pareceres e Detalhe 2)
   dadosDgst?: DgstDossierData;
+
+  // Resumo leve do DGST armazenado no documento principal V2
+  dgstResumo?: DgstResumoData;
   
   // Endereço e Localização
   endereco: {
@@ -184,6 +216,14 @@ export interface BuildingNotification {
   anoExercicio?: string;
   ownerUid?: string;
   scope?: string;
+
+  // Metadados V2 e controle de hidratação sob demanda (não persistidos se prefixados com _)
+  schemaVersion?: number;
+  tokensBusca?: string[];
+  temDossieDgst?: boolean;
+  totalHistorico?: number;
+  _hydrated?: boolean;
+  _sourceVersion?: 1 | 2;
 }
 
 export interface FilterState {

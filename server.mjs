@@ -149,13 +149,14 @@ function resolveTargetUid(verifiedRg) {
 }
 
 app.disable('x-powered-by');
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '25mb' }));
 
 // ---------------------------------------------------------------------------
 // Fila de Recepção DGST (Tampermonkey -> App SST em Tempo Real via SSE)
 // ---------------------------------------------------------------------------
 const DGST_QUEUE_FILE = path.resolve(__dirname, '.dgst-inbox-queue.json');
-const DGST_MAX_QUEUE_ITEMS = 300;
+const DGST_MAX_QUEUE_ITEMS = 3000;
+const DGST_MAX_BATCH_ROWS = 2000;
 const dgstSseClients = new Set();
 
 function loadDgstQueue() {
@@ -455,7 +456,7 @@ app.post('/api/dgst/ingest', (req, res) => {
   const payloadsToQueue = [];
 
   if (!isDetailPayload && (selectedRows.length > 0 || listRows.length > 0)) {
-    const targetRows = (selectedRows.length > 0 ? selectedRows : listRows).slice(0, 100);
+    const targetRows = (selectedRows.length > 0 ? selectedRows : listRows).slice(0, DGST_MAX_BATCH_ROWS);
     const {
       processos: _ignoredFullList,
       pdf_texto: _ignoredBigPdfText,
@@ -553,6 +554,31 @@ app.post('/api/dgst/ack/:id', (req, res) => {
   const targetId = String(req.params.id || '').trim();
   const prevLen = dgstPendingQueue.length;
   dgstPendingQueue = dgstPendingQueue.filter((item) => item.id !== targetId);
+  if (dgstPendingQueue.length !== prevLen) {
+    saveDgstQueue(dgstPendingQueue);
+  }
+  res.status(200).json({
+    success: true,
+    removed: prevLen - dgstPendingQueue.length,
+    remaining: dgstPendingQueue.length,
+  });
+});
+
+app.post('/api/dgst/ack-batch', (req, res) => {
+  const ids = Array.isArray(req.body?.ids)
+    ? req.body.ids.map((v) => String(v || '').trim()).filter(Boolean)
+    : [];
+  if (ids.length === 0) {
+    res.status(200).json({
+      success: true,
+      removed: 0,
+      remaining: dgstPendingQueue.length,
+    });
+    return;
+  }
+  const idSet = new Set(ids);
+  const prevLen = dgstPendingQueue.length;
+  dgstPendingQueue = dgstPendingQueue.filter((item) => !idSet.has(item.id));
   if (dgstPendingQueue.length !== prevLen) {
     saveDgstQueue(dgstPendingQueue);
   }

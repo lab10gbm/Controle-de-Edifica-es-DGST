@@ -9,6 +9,7 @@ export interface ProcessTextTemplate {
   id: string;
   scope?: string;
   ownerUid?: string;
+  origemModulo?: 'DGST_TEXTO';
   titulo: string;
   subtitulo: string;
   categoria: TextTemplateCategory;
@@ -16,6 +17,8 @@ export interface ProcessTextTemplate {
   conteudo: string;
   isPadrao: boolean;
   ordem: number;
+  schemaVersion?: number;
+  _sourceVersion?: 1 | 2;
   criadoEm: string;
   atualizadoEm: string;
 }

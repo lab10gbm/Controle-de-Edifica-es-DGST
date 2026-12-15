@@ -20,7 +20,7 @@ service cloud.firestore {
     }
 
     function isValidYearId(yearId) {
-      return yearId is string && yearId.size() == 4 && yearId.matches('^[0-9]{4}$');
+      return yearId is string && yearId.matches('^[0-9]{4}$');
     }
 
     function incoming() {
@@ -35,7 +35,6 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    // Acesso direto ao espaço institucional compartilhado (login Google e Bravo desativados por ora)
     function isWorkspaceScope(workspaceId) {
       return workspaceId == 'sst_10gbm';
     }
@@ -60,7 +59,7 @@ service cloud.firestore {
     }
 
     function isValidDocumentType(val) {
-      return val is string && val.size() >= 3 && val.size() <= 40 && val in [
+      return val is string && val in [
         'Notificação',
         'Auto de Infração',
         'Notificação Preventiva',
@@ -82,16 +81,84 @@ service cloud.firestore {
       ];
     }
 
+    function isValidTokensArray(tokens) {
+      return tokens is list
+        && tokens.size() <= 40
+        && (tokens.size() == 0 || (tokens[0] is string && tokens[0].size() <= 64));
+    }
+
     // -------------------------------------------------------------------------
-    // Validadores Estritos de Entidades
+    // Validadores Compartilhados de Sub-mapas (Processos V1 & V2)
+    // -------------------------------------------------------------------------
+    function isValidNotificationMaps(end, prop, det) {
+      return end is map
+        && end.keys().hasOnly(['logradouro', 'numero', 'complemento', 'bairro', 'municipio', 'cep', 'pontoReferencia'])
+        && end.logradouro is string && end.logradouro.size() <= 240
+        && end.numero is string && end.numero.size() <= 40
+        && end.bairro is string && end.bairro.size() <= 120
+        && end.municipio is string && end.municipio.size() <= 120
+        && prop is map
+        && prop.keys().hasOnly([
+          'nomeOuRazaoSocial', 'cpfOuCnpj', 'telefone', 'email',
+          'tipoVinculo', 'sindicoNome', 'sindicoCpf', 'sindicoTelefone'
+        ])
+        && prop.nomeOuRazaoSocial is string && prop.nomeOuRazaoSocial.size() <= 300
+        && prop.cpfOuCnpj is string && prop.cpfOuCnpj.size() <= 32
+        && prop.telefone is string && prop.telefone.size() <= 40
+        && prop.email is string && prop.email.size() <= 200
+        && det is map
+        && det.keys().hasOnly([
+          'codigo', 'dataBase', 'entradaSST', 'entradaOBM', 'diasEntrada',
+          'processoAntigo', 'numDocAntigo', 'envioDirDivisao', 'diasEnvioDivisao',
+          'situacao', 'bilhetes', 'diasBilhetes', 'aoDiretor', 'dataAoDiretor',
+          'diasAoDiretor', 'grafico', 'docGerado', 'situacaoDocGerado',
+          'previsaoPronto', 'diasPrevisao', 'dataPronto', 'processoSeguinte',
+          'dataEntregue', 'diasEntrega', 'diasEmAtraso', 'diasNaSST', 'noGeral',
+          'localizacao', 'dataBilhete', 'diasBilhete', 'outrosBilhetes',
+          'ultimoBilhete', 'diasUltimoBilhete', 'listaBilhetes'
+        ])
+        && det.get('listaBilhetes', []) is list
+        && det.get('listaBilhetes', []).size() <= 50;
+    }
+
+    function isValidDadosDgstMap(dgst) {
+      return dgst is map
+        && dgst.keys().hasOnly([
+          'daem', 'daemRetificado', 'receita', 'valorPrevisto', 'finalidade',
+          'credenciado', 'numeroCredenciado', 'analistaCompleto', 'vistoriador',
+          'dataVistoria', 'tipoDocumentoGerado', 'statusPortal', 'parecerTexto',
+          'justificativaTexto', 'bilheteTexto', 'historicoPareceres',
+          'documentosAnexados', 'blocosRecebidos', 'pdfUrl', 'pdfTitulo',
+          'pdfTextoResumo', 'nomePossivelmenteTruncadoPdf', 'ultimaSincronizacao'
+        ])
+        && (!('pdfUrl' in dgst) || (dgst.pdfUrl is string && dgst.pdfUrl.size() <= 600))
+        && (!('pdfTitulo' in dgst) || (dgst.pdfTitulo is string && dgst.pdfTitulo.size() <= 240))
+        && (!('pdfTextoResumo' in dgst) || (dgst.pdfTextoResumo is string && dgst.pdfTextoResumo.size() <= 8000))
+        && (!('nomePossivelmenteTruncadoPdf' in dgst) || dgst.nomePossivelmenteTruncadoPdf is bool)
+        && (!('historicoPareceres' in dgst) || (dgst.historicoPareceres is list && dgst.historicoPareceres.size() <= 50))
+        && (!('documentosAnexados' in dgst) || (dgst.documentosAnexados is list && dgst.documentosAnexados.size() <= 80))
+        && (!('blocosRecebidos' in dgst) || (dgst.blocosRecebidos is list && dgst.blocosRecebidos.size() <= 10));
+    }
+
+    function isValidDgstResumoMap(res) {
+      return res is map
+        && res.keys().hasOnly([
+          'daem', 'daemRetificado', 'analistaCompleto', 'vistoriador',
+          'tipoDocumentoGerado', 'statusPortal', 'ultimaSincronizacao', 'pdfTitulo'
+        ]);
+    }
+
+    // -------------------------------------------------------------------------
+    // Validadores de Entidades Core e V2
     // -------------------------------------------------------------------------
     function isValidWorkspaceProfile(data, workspaceId) {
       return data.keys().hasAll(['id', 'scope', 'nome', 'unidade', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'scope', 'nome', 'unidade', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'scope', 'nome', 'unidade', 'schemaVersion', 'createdAt', 'updatedAt'])
         && data.id == workspaceId
         && data.scope == 'sst_10gbm'
         && data.nome is string && data.nome.size() >= 1 && data.nome.size() <= 160
         && data.unidade is string && data.unidade.size() >= 1 && data.unidade.size() <= 80
+        && (!('schemaVersion' in data) || (data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -110,6 +177,289 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidProcessoV2(data, processoId) {
+      return data.keys().hasOnly([
+          'id', 'scope', 'ownerUid', 'schemaVersion', 'anoExercicio', 'numero',
+          'processo', 'processoNormalizado', 'codigoDocumento', 'edificacao', 'requerente',
+          'requerenteCpfCnpj', 'cpfCnpjLimpo', 'tipoProcesso', 'origem', 'status',
+          'tipoDocumento', 'obm', 'dataExpedicao', 'dataEntrada', 'dataEntradaISO',
+          'dataValidade', 'dataTramite', 'dataTramiteISO', 'oculto', 'detalhesSST',
+          'dgstResumo', 'endereco', 'proprietario', 'fiscalResponsavel',
+          'matriculaFiscal', 'processoAdministrativo', 'exigencias', 'observacoes',
+          'tokensBusca', 'temDossieDgst', 'totalHistorico',
+          'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.id == processoId
+        && data.scope == 'sst_10gbm'
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.schemaVersion == 2
+        && isValidYearId(data.anoExercicio)
+        && data.numero is number && data.numero >= 0
+        && data.processo is string && data.processo.size() <= 64
+        && data.codigoDocumento is string && data.codigoDocumento.size() <= 120
+        && data.edificacao is string && data.edificacao.size() <= 300
+        && data.requerente is string && data.requerente.size() <= 300
+        && data.tipoProcesso is string && data.tipoProcesso.size() <= 120
+        && data.origem is string && data.origem.size() <= 160
+        && data.status is string && data.status.size() <= 120
+        && isValidDocumentType(data.tipoDocumento)
+        && data.obm is string && data.obm.size() <= 160
+        && data.dataExpedicao is string && data.dataExpedicao.size() <= 40
+        && data.dataEntrada is string && data.dataEntrada.size() <= 40
+        && data.oculto is bool
+        && isValidNotificationMaps(data.endereco, data.proprietario, data.detalhesSST)
+        && (!('dgstResumo' in data) || isValidDgstResumoMap(data.dgstResumo))
+        && data.fiscalResponsavel is string && data.fiscalResponsavel.size() <= 160
+        && data.matriculaFiscal is string && data.matriculaFiscal.size() <= 60
+        && data.processoAdministrativo is string && data.processoAdministrativo.size() <= 120
+        && data.exigencias is list && data.exigencias.size() <= 100
+        && (data.exigencias.size() == 0 || (data.exigencias[0] is string && data.exigencias[0].size() <= 500))
+        && data.observacoes is string && data.observacoes.size() <= 4000
+        && isValidTokensArray(data.tokensBusca)
+        && data.temDossieDgst is bool
+        && data.totalHistorico is number && data.totalHistorico >= 0 && data.totalHistorico <= 5000
+        && data.criadoEm is string && data.criadoEm.size() <= 64
+        && data.atualizadoEm is string && data.atualizadoEm.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProcessoHistoricoItem(data, workspaceId, processoId, logId) {
+      return data.keys().hasAll(['id', 'scope', 'processoId', 'data', 'autor', 'acao', 'detalhes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'scope', 'processoId', 'data', 'dataISO', 'autor', 'acao', 'detalhes', 'ordem', 'createdAt', 'updatedAt'])
+        && data.id == logId
+        && data.scope == workspaceId
+        && data.scope == 'sst_10gbm'
+        && data.processoId == processoId
+        && data.data is string && data.data.size() <= 40
+        && (!('dataISO' in data) || (data.dataISO is string && data.dataISO.size() <= 32))
+        && data.autor is string && data.autor.size() <= 120
+        && data.acao is string && data.acao.size() <= 120
+        && data.detalhes is string && data.detalhes.size() <= 1000
+        && (!('ordem' in data) || (data.ordem is number && data.ordem >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProcessoDossieDgst(data, workspaceId, processoId, dossieId) {
+      return dossieId == 'dgst'
+        && data.keys().hasAll(['id', 'scope', 'processoId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'scope', 'processoId', 'daem', 'daemRetificado', 'receita', 'valorPrevisto',
+          'finalidade', 'credenciado', 'numeroCredenciado', 'analistaCompleto', 'vistoriador',
+          'dataVistoria', 'tipoDocumentoGerado', 'statusPortal', 'parecerTexto',
+          'justificativaTexto', 'bilheteTexto', 'historicoPareceres', 'documentosAnexados',
+          'blocosRecebidos', 'pdfUrl', 'pdfTitulo', 'pdfTextoResumo',
+          'nomePossivelmenteTruncadoPdf', 'ultimaSincronizacao', 'createdAt', 'updatedAt'
+        ])
+        && data.id == dossieId
+        && data.scope == workspaceId
+        && data.scope == 'sst_10gbm'
+        && data.processoId == processoId
+        && (!('daem' in data) || (data.daem is string && data.daem.size() <= 60))
+        && (!('daemRetificado' in data) || (data.daemRetificado is string && data.daemRetificado.size() <= 60))
+        && (!('receita' in data) || (data.receita is string && data.receita.size() <= 600))
+        && (!('valorPrevisto' in data) || (data.valorPrevisto is string && data.valorPrevisto.size() <= 40))
+        && (!('finalidade' in data) || (data.finalidade is string && data.finalidade.size() <= 240))
+        && (!('credenciado' in data) || (data.credenciado is string && data.credenciado.size() <= 200))
+        && (!('numeroCredenciado' in data) || (data.numeroCredenciado is string && data.numeroCredenciado.size() <= 60))
+        && (!('analistaCompleto' in data) || (data.analistaCompleto is string && data.analistaCompleto.size() <= 160))
+        && (!('vistoriador' in data) || (data.vistoriador is string && data.vistoriador.size() <= 160))
+        && (!('dataVistoria' in data) || (data.dataVistoria is string && data.dataVistoria.size() <= 40))
+        && (!('tipoDocumentoGerado' in data) || (data.tipoDocumentoGerado is string && data.tipoDocumentoGerado.size() <= 160))
+        && (!('statusPortal' in data) || (data.statusPortal is string && data.statusPortal.size() <= 120))
+        && (!('parecerTexto' in data) || (data.parecerTexto is string && data.parecerTexto.size() <= 4000))
+        && (!('justificativaTexto' in data) || (data.justificativaTexto is string && data.justificativaTexto.size() <= 4000))
+        && (!('bilheteTexto' in data) || (data.bilheteTexto is string && data.bilheteTexto.size() <= 4000))
+        && (!('pdfUrl' in data) || (data.pdfUrl is string && data.pdfUrl.size() <= 600))
+        && (!('pdfTitulo' in data) || (data.pdfTitulo is string && data.pdfTitulo.size() <= 240))
+        && (!('pdfTextoResumo' in data) || (data.pdfTextoResumo is string && data.pdfTextoResumo.size() <= 8000))
+        && (!('nomePossivelmenteTruncadoPdf' in data) || data.nomePossivelmenteTruncadoPdf is bool)
+        && (!('ultimaSincronizacao' in data) || (data.ultimaSincronizacao is string && data.ultimaSincronizacao.size() <= 64))
+        && (!('historicoPareceres' in data) || (data.historicoPareceres is list && data.historicoPareceres.size() <= 50))
+        && (!('documentosAnexados' in data) || (data.documentosAnexados is list && data.documentosAnexados.size() <= 80))
+        && (!('blocosRecebidos' in data) || (data.blocosRecebidos is list && data.blocosRecebidos.size() <= 10))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFiscalizacao(data, workspaceId, fiscalizacaoId) {
+      return data.keys().hasAll([
+          'id', 'scope', 'ownerUid', 'codigo', 'edificacao', 'documentoCpfCnpj',
+          'enderecoCompleto', 'municipio', 'processoVinculado', 'status',
+          'dataExpedicao', 'dataValidade', 'anoExpedicao', 'rgFiscal',
+          'fiscalResponsavel', 'orgaoPrincipal', 'ultimoNumeroAto',
+          'historicoAtos', 'historicoTexto', 'redacao', 'observacoes',
+          'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'scope', 'ownerUid', 'schemaVersion', 'codigo', 'edificacao',
+          'documentoCpfCnpj', 'cpfCnpjLimpo', 'enderecoCompleto', 'municipio',
+          'processoVinculado', 'status', 'dataExpedicao', 'dataExpedicaoISO',
+          'dataValidade', 'dataValidadeISO', 'anoExpedicao', 'rgFiscal',
+          'fiscalResponsavel', 'orgaoPrincipal', 'ultimoNumeroAto',
+          'historicoAtos', 'historicoTexto', 'redacao', 'observacoes',
+          'tokensBusca', 'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.id == fiscalizacaoId
+        && data.scope == workspaceId
+        && data.scope == 'sst_10gbm'
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && (!('schemaVersion' in data) || (data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10))
+        && data.codigo is number && data.codigo >= 0
+        && data.edificacao is string && data.edificacao.size() <= 300
+        && data.documentoCpfCnpj is string && data.documentoCpfCnpj.size() <= 40
+        && (!('cpfCnpjLimpo' in data) || (data.cpfCnpjLimpo is string && data.cpfCnpjLimpo.size() <= 20))
+        && data.enderecoCompleto is string && data.enderecoCompleto.size() <= 400
+        && data.municipio is string && data.municipio.size() <= 120
+        && data.processoVinculado is string && data.processoVinculado.size() <= 120
+        && isValidFiscalizacaoStatus(data.status)
+        && data.dataExpedicao is string && data.dataExpedicao.size() <= 40
+        && (!('dataExpedicaoISO' in data) || (data.dataExpedicaoISO is string && data.dataExpedicaoISO.size() <= 10))
+        && data.dataValidade is string && data.dataValidade.size() <= 40
+        && (!('dataValidadeISO' in data) || (data.dataValidadeISO is string && data.dataValidadeISO.size() <= 10))
+        && data.anoExpedicao is string && data.anoExpedicao.size() <= 4
+        && data.rgFiscal is string && data.rgFiscal.size() <= 40
+        && data.fiscalResponsavel is string && data.fiscalResponsavel.size() <= 160
+        && data.orgaoPrincipal is string && data.orgaoPrincipal.size() <= 40
+        && data.ultimoNumeroAto is string && data.ultimoNumeroAto.size() <= 40
+        && data.historicoAtos is list && data.historicoAtos.size() <= 50
+        && (data.historicoAtos.size() == 0 || data.historicoAtos[0] is map)
+        && data.historicoTexto is string && data.historicoTexto.size() <= 2000
+        && data.redacao is string && data.redacao.size() <= 4000
+        && data.observacoes is string && data.observacoes.size() <= 2000
+        && (!('tokensBusca' in data) || isValidTokensArray(data.tokensBusca))
+        && data.criadoEm is string && data.criadoEm.size() <= 64
+        && data.atualizadoEm is string && data.atualizadoEm.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFiscalizacaoAto(data, workspaceId, fiscalizacaoId, atoId) {
+      return data.keys().hasAll(['id', 'scope', 'fiscalizacaoId', 'data', 'tipoAto', 'numeroAto', 'orgao', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'scope', 'fiscalizacaoId', 'data', 'tipoAto', 'numeroAto', 'orgao', 'observacao', 'createdAt', 'updatedAt'])
+        && data.id == atoId
+        && data.scope == workspaceId
+        && data.scope == 'sst_10gbm'
+        && data.fiscalizacaoId == fiscalizacaoId
+        && data.data is string && data.data.size() <= 20
+        && data.tipoAto is string && data.tipoAto.size() <= 80
+        && data.numeroAto is string && data.numeroAto.size() <= 40
+        && data.orgao is string && data.orgao.size() <= 40
+        && (!('observacao' in data) || (data.observacao is string && data.observacao.size() <= 400))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMinutaStatus(val) {
+      return val is string && val.size() >= 6 && val.size() <= 20 && val in ['PENDENTE', 'PRONTO'];
+    }
+
+    function isValidMinutaUnificada(data, workspaceId, minutaId) {
+      return data.keys().hasAll([
+          'id', 'scope', 'ownerUid', 'tipoMinuta', 'autorNome', 'processoId', 'processoNumero',
+          'anoExercicio', 'edificacao', 'tipoAcao', 'instrucao', 'statusExecucao',
+          'concluidoPor', 'concluidoPorUid', 'concluidoEm', 'observacaoEquipe',
+          'arquivado', 'ordem', 'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'scope', 'ownerUid', 'tipoMinuta', 'autorNome', 'processoId', 'processoNumero',
+          'anoExercicio', 'edificacao', 'tipoAcao', 'instrucao', 'statusExecucao',
+          'concluidoPor', 'concluidoPorUid', 'concluidoEm', 'observacaoEquipe',
+          'arquivado', 'ordem', 'schemaVersion', 'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.id == minutaId
+        && data.scope == workspaceId
+        && data.scope == 'sst_10gbm'
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.tipoMinuta is string && data.tipoMinuta in ['ANDAMENTO', 'VISTORIA']
+        && (
+          (data.tipoMinuta == 'ANDAMENTO' && data.tipoAcao is string && data.tipoAcao in ['BILHETE', 'OK', 'VERIFIQUE'])
+          || (data.tipoMinuta == 'VISTORIA' && data.tipoAcao is string && data.tipoAcao in ['VISTORIAR', 'NOTIFICAR', 'VISTORIAR_NOTIFICAR'])
+        )
+        && data.autorNome is string && data.autorNome.size() >= 1 && data.autorNome.size() <= 160
+        && data.processoId is string && data.processoId.size() <= 128
+        && data.processoNumero is string && data.processoNumero.size() >= 1 && data.processoNumero.size() <= 64
+        && data.anoExercicio is string && data.anoExercicio.size() <= 4
+        && data.edificacao is string && data.edificacao.size() <= 300
+        && data.instrucao is string && data.instrucao.size() <= 4000
+        && isValidMinutaStatus(data.statusExecucao)
+        && data.concluidoPor is string && data.concluidoPor.size() <= 160
+        && data.concluidoPorUid is string && data.concluidoPorUid.size() <= 128
+        && data.concluidoEm is string && data.concluidoEm.size() <= 64
+        && data.observacaoEquipe is string && data.observacaoEquipe.size() <= 1000
+        && data.arquivado is bool
+        && data.ordem is number && data.ordem >= 0 && data.ordem <= 1000000
+        && (!('schemaVersion' in data) || (data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10))
+        && data.criadoEm is string && data.criadoEm.size() <= 64
+        && data.atualizadoEm is string && data.atualizadoEm.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidModeloDocumento(data, workspaceId, modeloId) {
+      return data.keys().hasAll([
+          'id', 'scope', 'ownerUid', 'origemModulo', 'titulo', 'subtitulo', 'categoria',
+          'instrucaoImportante', 'conteudo', 'isPadrao', 'ordem',
+          'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'scope', 'ownerUid', 'origemModulo', 'titulo', 'subtitulo', 'categoria',
+          'instrucaoImportante', 'conteudo', 'pdfPath', 'pdfFileName', 'isPadrao', 'ordem',
+          'schemaVersion', 'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.id == modeloId
+        && data.scope == workspaceId
+        && data.scope == 'sst_10gbm'
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.origemModulo is string && data.origemModulo in ['DGST_TEXTO', 'FUNESBOM']
+        && data.titulo is string && data.titulo.size() >= 1 && data.titulo.size() <= 200
+        && data.subtitulo is string && data.subtitulo.size() <= 200
+        && data.categoria is string && data.categoria in ['LE', 'CAA', 'NOTIFICACAO', 'DESPACHO', 'ISENCAO', 'DEVOLUCAO', 'DECLARACAO', 'EVENTO', 'OUTRO']
+        && data.instrucaoImportante is string && data.instrucaoImportante.size() <= 1000
+        && data.conteudo is string && data.conteudo.size() >= 1 && data.conteudo.size() <= 12000
+        && (!('pdfPath' in data) || (data.pdfPath is string && data.pdfPath.size() <= 300))
+        && (!('pdfFileName' in data) || (data.pdfFileName is string && data.pdfFileName.size() <= 200))
+        && data.isPadrao is bool
+        && data.ordem is number && data.ordem >= 0 && data.ordem <= 10000
+        && (!('schemaVersion' in data) || (data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10))
+        && data.criadoEm is string && data.criadoEm.size() <= 64
+        && data.atualizadoEm is string && data.atualizadoEm.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResumoAnualKPI(data, workspaceId, yearId) {
+      return isValidYearId(yearId)
+        && data.keys().hasAll([
+          'id', 'scope', 'ano', 'totalProcessos', 'totalFiscalizacoes',
+          'notificacoesAtivas', 'autosInfracao', 'vencidos', 'encerrados',
+          'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'scope', 'ano', 'totalProcessos', 'totalFiscalizacoes',
+          'notificacoesAtivas', 'autosInfracao', 'vencidos', 'encerrados',
+          'migradoV2Count', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.id == yearId
+        && data.ano == yearId
+        && data.scope == workspaceId
+        && data.scope == 'sst_10gbm'
+        && data.totalProcessos is number && data.totalProcessos >= 0
+        && data.totalFiscalizacoes is number && data.totalFiscalizacoes >= 0
+        && data.notificacoesAtivas is number && data.notificacoesAtivas >= 0
+        && data.autosInfracao is number && data.autosInfracao >= 0
+        && data.vencidos is number && data.vencidos >= 0
+        && data.encerrados is number && data.encerrados >= 0
+        && (!('migradoV2Count' in data) || (data.migradoV2Count is number && data.migradoV2Count >= 0))
+        && data.atualizadoEm is string && data.atualizadoEm.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Validadores Legados (V1) mantidos para Leitura Dupla / Migração
+    // -------------------------------------------------------------------------
     function isValidFiscalYearBucket(data, workspaceId, yearId) {
       return data.keys().hasAll(['year', 'scope', 'ownerUid', 'label', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['year', 'scope', 'ownerUid', 'label', 'createdAt', 'updatedAt'])
@@ -123,66 +473,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidEnderecoMap(end) {
-      return end is map
-        && end.keys().size() >= 4
-        && end.keys().hasOnly(['logradouro', 'numero', 'complemento', 'bairro', 'municipio', 'cep', 'pontoReferencia'])
-        && end.logradouro is string && end.logradouro.size() <= 240
-        && end.numero is string && end.numero.size() <= 40
-        && end.bairro is string && end.bairro.size() <= 120
-        && end.municipio is string && end.municipio.size() <= 120;
-    }
-
-    function isValidProprietarioMap(prop) {
-      return prop is map
-        && prop.keys().size() >= 4
-        && prop.keys().hasOnly([
-          'nomeOuRazaoSocial', 'cpfOuCnpj', 'telefone', 'email',
-          'tipoVinculo', 'sindicoNome', 'sindicoCpf', 'sindicoTelefone'
-        ])
-        && prop.nomeOuRazaoSocial is string && prop.nomeOuRazaoSocial.size() <= 300
-        && prop.cpfOuCnpj is string && prop.cpfOuCnpj.size() <= 32
-        && prop.telefone is string && prop.telefone.size() <= 40
-        && prop.email is string && prop.email.size() <= 200;
-    }
-
-    function isValidDetalhesSSTMap(det) {
-      return det is map
-        && det.keys().size() <= 34
-        && det.keys().hasOnly([
-          'codigo', 'dataBase', 'entradaSST', 'entradaOBM', 'diasEntrada',
-          'processoAntigo', 'numDocAntigo', 'envioDirDivisao', 'diasEnvioDivisao',
-          'situacao', 'bilhetes', 'diasBilhetes', 'aoDiretor', 'dataAoDiretor',
-          'diasAoDiretor', 'grafico', 'docGerado', 'situacaoDocGerado',
-          'previsaoPronto', 'diasPrevisao', 'dataPronto', 'processoSeguinte',
-          'dataEntregue', 'diasEntrega', 'diasEmAtraso', 'diasNaSST', 'noGeral',
-          'localizacao', 'dataBilhete', 'diasBilhete', 'outrosBilhetes',
-          'ultimoBilhete', 'diasUltimoBilhete', 'listaBilhetes'
-        ])
-        && (!('listaBilhetes' in det) || (det.listaBilhetes is list && det.listaBilhetes.size() <= 50));
-    }
-
-    function isValidDadosDgstMap(dgst) {
-      return dgst is map
-        && dgst.keys().size() <= 23
-        && dgst.keys().hasOnly([
-          'daem', 'daemRetificado', 'receita', 'valorPrevisto', 'finalidade',
-          'credenciado', 'numeroCredenciado', 'analistaCompleto', 'vistoriador',
-          'dataVistoria', 'tipoDocumentoGerado', 'statusPortal', 'parecerTexto',
-          'justificativaTexto', 'bilheteTexto', 'historicoPareceres',
-          'documentosAnexados', 'blocosRecebidos', 'pdfUrl', 'pdfTitulo',
-          'pdfTextoResumo', 'nomePossivelmenteTruncadoPdf', 'ultimaSincronizacao'
-        ])
-        && (!('pdfUrl' in dgst) || (dgst.pdfUrl is string && dgst.pdfUrl.size() <= 600))
-        && (!('pdfTitulo' in dgst) || (dgst.pdfTitulo is string && dgst.pdfTitulo.size() <= 240))
-        && (!('pdfTextoResumo' in dgst) || (dgst.pdfTextoResumo is string && dgst.pdfTextoResumo.size() <= 4000))
-        && (!('nomePossivelmenteTruncadoPdf' in dgst) || dgst.nomePossivelmenteTruncadoPdf is bool)
-        && (!('historicoPareceres' in dgst) || (dgst.historicoPareceres is list && dgst.historicoPareceres.size() <= 50))
-        && (!('documentosAnexados' in dgst) || (dgst.documentosAnexados is list && dgst.documentosAnexados.size() <= 80))
-        && (!('blocosRecebidos' in dgst) || (dgst.blocosRecebidos is list && dgst.blocosRecebidos.size() <= 10));
-    }
-
-    function isValidNotification(data, workspaceId, yearId, notificationId) {
+    function isValidNotificationV1(data, workspaceId, yearId, notificationId) {
       return data.keys().size() >= 32
         && data.keys().hasOnly([
           'id', 'scope', 'ownerUid', 'anoExercicio', 'numero', 'processo', 'codigoDocumento',
@@ -212,19 +503,15 @@ service cloud.firestore {
         && (data.dataValidade == null || (data.dataValidade is string && data.dataValidade.size() <= 40))
         && (data.dataTramite == null || (data.dataTramite is string && data.dataTramite.size() <= 40))
         && data.oculto is bool
-        && isValidDetalhesSSTMap(data.detalhesSST)
+        && isValidNotificationMaps(data.endereco, data.proprietario, data.detalhesSST)
         && (!('dadosDgst' in data) || isValidDadosDgstMap(data.dadosDgst))
-        && isValidEnderecoMap(data.endereco)
-        && isValidProprietarioMap(data.proprietario)
         && data.fiscalResponsavel is string && data.fiscalResponsavel.size() <= 160
         && data.matriculaFiscal is string && data.matriculaFiscal.size() <= 60
         && data.processoAdministrativo is string && data.processoAdministrativo.size() <= 120
-        && data.exigencias is list
-        && data.exigencias.size() <= 100
+        && data.exigencias is list && data.exigencias.size() <= 100
         && (data.exigencias.size() == 0 || (data.exigencias[0] is string && data.exigencias[0].size() <= 500))
         && data.observacoes is string && data.observacoes.size() <= 4000
-        && data.historico is list
-        && data.historico.size() <= 150
+        && data.historico is list && data.historico.size() <= 150
         && (data.historico.size() == 0 || data.historico[0] is map)
         && data.criadoEm is string && data.criadoEm.size() <= 64
         && data.atualizadoEm is string && data.atualizadoEm.size() <= 64
@@ -232,74 +519,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidNotificationUpdateState(next, prev) {
-      let hasValidCreatedAt = ('createdAt' in prev) && (prev.createdAt is timestamp);
-      return (
-          (hasValidCreatedAt && next.createdAt == prev.createdAt)
-          || (!hasValidCreatedAt && next.createdAt == request.time)
-        )
-        && next.updatedAt == request.time
-        && next.diff(prev).affectedKeys().hasOnly([
-          'numero', 'processo', 'codigoDocumento', 'edificacao', 'requerente',
-          'requerenteCpfCnpj', 'tipoProcesso', 'origem', 'status', 'tipoDocumento', 'obm',
-          'dataExpedicao', 'dataEntrada', 'dataValidade', 'dataTramite',
-          'oculto', 'detalhesSST', 'dadosDgst', 'endereco', 'proprietario',
-          'fiscalResponsavel', 'matriculaFiscal', 'processoAdministrativo',
-          'exigencias', 'observacoes', 'historico', 'atualizadoEm', 'updatedAt'
-        ]);
-    }
-
-    function isValidFiscalizacao(data, workspaceId, fiscalizacaoId) {
-      return data.keys().size() == 25
-        && data.keys().hasOnly([
-          'id', 'scope', 'ownerUid', 'codigo', 'edificacao', 'documentoCpfCnpj',
-          'enderecoCompleto', 'municipio', 'processoVinculado', 'status',
-          'dataExpedicao', 'dataValidade', 'anoExpedicao', 'rgFiscal',
-          'fiscalResponsavel', 'orgaoPrincipal', 'ultimoNumeroAto',
-          'historicoAtos', 'historicoTexto', 'redacao', 'observacoes',
-          'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
-        ])
-        && data.id == fiscalizacaoId
-        && data.scope == workspaceId
-        && data.scope == 'sst_10gbm'
-        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
-        && data.codigo is number && data.codigo >= 0
-        && data.edificacao is string && data.edificacao.size() <= 300
-        && data.documentoCpfCnpj is string && data.documentoCpfCnpj.size() <= 40
-        && data.enderecoCompleto is string && data.enderecoCompleto.size() <= 400
-        && data.municipio is string && data.municipio.size() <= 120
-        && data.processoVinculado is string && data.processoVinculado.size() <= 120
-        && isValidFiscalizacaoStatus(data.status)
-        && data.dataExpedicao is string && data.dataExpedicao.size() <= 40
-        && data.dataValidade is string && data.dataValidade.size() <= 40
-        && data.anoExpedicao is string && data.anoExpedicao.size() <= 4
-        && data.rgFiscal is string && data.rgFiscal.size() <= 40
-        && data.fiscalResponsavel is string && data.fiscalResponsavel.size() <= 160
-        && data.orgaoPrincipal is string && data.orgaoPrincipal.size() <= 40
-        && data.ultimoNumeroAto is string && data.ultimoNumeroAto.size() <= 40
-        && data.historicoAtos is list
-        && data.historicoAtos.size() <= 50
-        && (data.historicoAtos.size() == 0 || data.historicoAtos[0] is map)
-        && data.historicoTexto is string && data.historicoTexto.size() <= 2000
-        && data.redacao is string && data.redacao.size() <= 4000
-        && data.observacoes is string && data.observacoes.size() <= 2000
-        && data.criadoEm is string && data.criadoEm.size() <= 64
-        && data.atualizadoEm is string && data.atualizadoEm.size() <= 64
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidTextTemplateCategory(val) {
-      return val is string && val.size() >= 2 && val.size() <= 24 && val in [
-        'LE',
-        'CAA',
-        'NOTIFICACAO',
-        'DESPACHO',
-        'OUTRO'
-      ];
-    }
-
-    function isValidTextTemplate(data, workspaceId, templateId) {
+    function isValidTextTemplateV1(data, workspaceId, templateId) {
       return data.keys().hasAll([
           'id', 'scope', 'ownerUid', 'titulo', 'subtitulo', 'categoria',
           'instrucaoImportante', 'conteudo', 'isPadrao', 'ordem',
@@ -316,7 +536,7 @@ service cloud.firestore {
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && data.titulo is string && data.titulo.size() >= 1 && data.titulo.size() <= 200
         && data.subtitulo is string && data.subtitulo.size() <= 200
-        && isValidTextTemplateCategory(data.categoria)
+        && data.categoria is string && data.categoria in ['LE', 'CAA', 'NOTIFICACAO', 'DESPACHO', 'OUTRO']
         && data.instrucaoImportante is string && data.instrucaoImportante.size() <= 1000
         && data.conteudo is string && data.conteudo.size() >= 1 && data.conteudo.size() <= 12000
         && data.isPadrao is bool
@@ -327,22 +547,37 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidMinutaAcao(val) {
-      return val is string && val.size() >= 2 && val.size() <= 20 && val in [
-        'BILHETE',
-        'OK',
-        'VERIFIQUE'
-      ];
+    function isValidFunesbomTemplateV1(data, workspaceId, templateId) {
+      return data.keys().hasAll([
+          'id', 'scope', 'ownerUid', 'titulo', 'subtitulo', 'categoria',
+          'instrucaoImportante', 'conteudo', 'pdfPath', 'pdfFileName',
+          'isPadrao', 'ordem', 'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'scope', 'ownerUid', 'titulo', 'subtitulo', 'categoria',
+          'instrucaoImportante', 'conteudo', 'pdfPath', 'pdfFileName',
+          'isPadrao', 'ordem', 'criadoEm', 'atualizadoEm', 'createdAt', 'updatedAt'
+        ])
+        && data.id == templateId
+        && data.scope == workspaceId
+        && data.scope == 'sst_10gbm'
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.titulo is string && data.titulo.size() >= 1 && data.titulo.size() <= 200
+        && data.subtitulo is string && data.subtitulo.size() <= 200
+        && data.categoria is string && data.categoria in ['ISENCAO', 'DEVOLUCAO', 'DECLARACAO', 'EVENTO', 'OUTRO']
+        && data.instrucaoImportante is string && data.instrucaoImportante.size() <= 1000
+        && data.conteudo is string && data.conteudo.size() >= 1 && data.conteudo.size() <= 12000
+        && data.pdfPath is string && data.pdfPath.size() <= 300
+        && data.pdfFileName is string && data.pdfFileName.size() <= 200
+        && data.isPadrao is bool
+        && data.ordem is number && data.ordem >= 0 && data.ordem <= 10000
+        && data.criadoEm is string && data.criadoEm.size() <= 64
+        && data.atualizadoEm is string && data.atualizadoEm.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
-    function isValidMinutaStatus(val) {
-      return val is string && val.size() >= 6 && val.size() <= 20 && val in [
-        'PENDENTE',
-        'PRONTO'
-      ];
-    }
-
-    function isValidMinutaAndamento(data, minutaId) {
+    function isValidMinutaAndamentoV1(data, minutaId) {
       return data.keys().hasAll([
           'id', 'scope', 'ownerUid', 'autorNome', 'processoId', 'processoNumero',
           'anoExercicio', 'edificacao', 'tipoAcao', 'instrucao', 'statusExecucao',
@@ -363,7 +598,7 @@ service cloud.firestore {
         && data.processoNumero is string && data.processoNumero.size() >= 1 && data.processoNumero.size() <= 64
         && data.anoExercicio is string && data.anoExercicio.size() <= 4
         && data.edificacao is string && data.edificacao.size() <= 300
-        && isValidMinutaAcao(data.tipoAcao)
+        && data.tipoAcao is string && data.tipoAcao in ['BILHETE', 'OK', 'VERIFIQUE']
         && data.instrucao is string && data.instrucao.size() <= 4000
         && isValidMinutaStatus(data.statusExecucao)
         && data.concluidoPor is string && data.concluidoPor.size() <= 160
@@ -378,15 +613,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidMinutaVistoriaAcao(val) {
-      return val is string && val.size() >= 8 && val.size() <= 24 && val in [
-        'VISTORIAR',
-        'NOTIFICAR',
-        'VISTORIAR_NOTIFICAR'
-      ];
-    }
-
-    function isValidMinutaVistoria(data, minutaId) {
+    function isValidMinutaVistoriaV1(data, minutaId) {
       return data.keys().hasAll([
           'id', 'scope', 'ownerUid', 'autorNome', 'processoId', 'processoNumero',
           'anoExercicio', 'edificacao', 'tipoAcao', 'instrucao', 'statusExecucao',
@@ -407,7 +634,7 @@ service cloud.firestore {
         && data.processoNumero is string && data.processoNumero.size() >= 1 && data.processoNumero.size() <= 64
         && data.anoExercicio is string && data.anoExercicio.size() <= 4
         && data.edificacao is string && data.edificacao.size() <= 300
-        && isValidMinutaVistoriaAcao(data.tipoAcao)
+        && data.tipoAcao is string && data.tipoAcao in ['VISTORIAR', 'NOTIFICAR', 'VISTORIAR_NOTIFICAR']
         && data.instrucao is string && data.instrucao.size() <= 4000
         && isValidMinutaStatus(data.statusExecucao)
         && data.concluidoPor is string && data.concluidoPor.size() <= 160
@@ -423,7 +650,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Documento de verificação de conectividade inicial (somente leitura pontual)
+    // Documento de verificação de conectividade inicial
     // -------------------------------------------------------------------------
     match /test/connection {
       allow get: if database == '(default)';
@@ -431,7 +658,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Coleção de Administradores (somente leitura pelo próprio admin)
+    // Coleção de Administradores
     // -------------------------------------------------------------------------
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && isSignedIn() && request.auth.uid == adminId;
@@ -439,19 +666,19 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Mural Compartilhado: Minuta de Andamento (Acesso completo no espaço sst_10gbm)
+    // Coleções Legadas na Raiz (V1): Minutas (Leitura Dupla e Migração)
     // -------------------------------------------------------------------------
     match /minutasAndamento/{minutaId} {
       allow get: if isValidId(minutaId) && resource.data.scope == 'sst_10gbm';
       allow list: if resource.data.scope == 'sst_10gbm';
 
       allow create: if isValidId(minutaId)
-        && isValidMinutaAndamento(incoming(), minutaId)
+        && isValidMinutaAndamentoV1(incoming(), minutaId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
       allow update: if isValidId(minutaId)
-        && isValidMinutaAndamento(incoming(), minutaId)
+        && isValidMinutaAndamentoV1(incoming(), minutaId)
         && incoming().id == existing().id
         && incoming().scope == existing().scope
         && incoming().ownerUid == existing().ownerUid
@@ -469,20 +696,17 @@ service cloud.firestore {
       allow delete: if isValidId(minutaId) && resource.data.scope == 'sst_10gbm';
     }
 
-    // -------------------------------------------------------------------------
-    // Mural Compartilhado: Minuta de Vistoria/Notificação (sst_10gbm)
-    // -------------------------------------------------------------------------
     match /minutasVistoria/{minutaId} {
       allow get: if isValidId(minutaId) && resource.data.scope == 'sst_10gbm';
       allow list: if resource.data.scope == 'sst_10gbm';
 
       allow create: if isValidId(minutaId)
-        && isValidMinutaVistoria(incoming(), minutaId)
+        && isValidMinutaVistoriaV1(incoming(), minutaId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
       allow update: if isValidId(minutaId)
-        && isValidMinutaVistoria(incoming(), minutaId)
+        && isValidMinutaVistoriaV1(incoming(), minutaId)
         && incoming().id == existing().id
         && incoming().scope == existing().scope
         && incoming().ownerUid == existing().ownerUid
@@ -520,11 +744,287 @@ service cloud.firestore {
         && incoming().scope == existing().scope
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'unidade', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'unidade', 'schemaVersion', 'updatedAt']);
 
       allow delete: if false;
 
-      // Contêiner de Exercício Anual compartilhado (ex: 2026, 2027)
+      // ── V2: Processos (Coleção única do módulo indexada por anoExercicio 2014+) ──
+      match /processos/{processoId} {
+        allow get: if isWorkspaceScope(workspaceId) && isValidId(processoId);
+        allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
+
+        allow create: if isWorkspaceScope(workspaceId)
+          && isValidId(processoId)
+          && isValidProcessoV2(incoming(), processoId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+            || existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId))
+          );
+
+        allow update: if isWorkspaceScope(workspaceId)
+          && isValidId(processoId)
+          && isValidProcessoV2(incoming(), processoId)
+          && incoming().id == existing().id
+          && incoming().scope == existing().scope
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().criadoEm == existing().criadoEm
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && !incoming().diff(existing()).affectedKeys().hasAny(['id', 'scope', 'ownerUid', 'criadoEm', 'createdAt']);
+
+        allow delete: if isWorkspaceScope(workspaceId) && isValidId(processoId);
+
+        // Subcoleção sob demanda: Histórico de Auditoria
+        match /historico/{logId} {
+          allow get: if isValidId(workspaceId) && isValidId(processoId) && isValidId(logId) && isWorkspaceScope(workspaceId);
+          allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
+
+          allow create: if isValidId(workspaceId)
+            && isValidId(processoId)
+            && isValidId(logId)
+            && isWorkspaceScope(workspaceId)
+            && isValidProcessoHistoricoItem(incoming(), workspaceId, processoId, logId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && (
+              exists(/databases/$(database)/documents/workspaces/$(workspaceId)/processos/$(processoId))
+              || existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/processos/$(processoId))
+            );
+
+          allow update: if isValidId(workspaceId)
+            && isValidId(processoId)
+            && isValidId(logId)
+            && isWorkspaceScope(workspaceId)
+            && isValidProcessoHistoricoItem(incoming(), workspaceId, processoId, logId)
+            && incoming().id == existing().id
+            && incoming().scope == existing().scope
+            && incoming().processoId == existing().processoId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['data', 'dataISO', 'autor', 'acao', 'detalhes', 'ordem', 'updatedAt']);
+
+          allow delete: if isValidId(workspaceId) && isValidId(processoId) && isValidId(logId) && isWorkspaceScope(workspaceId);
+        }
+
+        // Subcoleção sob demanda: Dossiê Completo DGST (documento 'dgst')
+        match /dossie/{dossieId} {
+          allow get: if isValidId(workspaceId) && isValidId(processoId) && isValidId(dossieId) && isWorkspaceScope(workspaceId);
+          allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
+
+          allow create: if isValidId(workspaceId)
+            && isValidId(processoId)
+            && isValidId(dossieId)
+            && isWorkspaceScope(workspaceId)
+            && isValidProcessoDossieDgst(incoming(), workspaceId, processoId, dossieId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && (
+              exists(/databases/$(database)/documents/workspaces/$(workspaceId)/processos/$(processoId))
+              || existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/processos/$(processoId))
+            );
+
+          allow update: if isValidId(workspaceId)
+            && isValidId(processoId)
+            && isValidId(dossieId)
+            && isWorkspaceScope(workspaceId)
+            && isValidProcessoDossieDgst(incoming(), workspaceId, processoId, dossieId)
+            && incoming().id == existing().id
+            && incoming().scope == existing().scope
+            && incoming().processoId == existing().processoId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'daem', 'daemRetificado', 'receita', 'valorPrevisto', 'finalidade',
+              'credenciado', 'numeroCredenciado', 'analistaCompleto', 'vistoriador',
+              'dataVistoria', 'tipoDocumentoGerado', 'statusPortal', 'parecerTexto',
+              'justificativaTexto', 'bilheteTexto', 'historicoPareceres', 'documentosAnexados',
+              'blocosRecebidos', 'pdfUrl', 'pdfTitulo', 'pdfTextoResumo',
+              'nomePossivelmenteTruncadoPdf', 'ultimaSincronizacao', 'updatedAt'
+            ]);
+
+          allow delete: if isValidId(workspaceId) && isValidId(processoId) && isValidId(dossieId) && isWorkspaceScope(workspaceId);
+        }
+      }
+
+      // ── V2: Minutas Unificadas (Andamento + Vistoria/Notificação) ──
+      match /minutas/{minutaId} {
+        allow get: if isValidId(workspaceId) && isValidId(minutaId) && isWorkspaceScope(workspaceId);
+        allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
+
+        allow create: if isValidId(workspaceId)
+          && isValidId(minutaId)
+          && isWorkspaceScope(workspaceId)
+          && isValidMinutaUnificada(incoming(), workspaceId, minutaId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+            || existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId))
+          );
+
+        allow update: if isValidId(workspaceId)
+          && isValidId(minutaId)
+          && isWorkspaceScope(workspaceId)
+          && isValidMinutaUnificada(incoming(), workspaceId, minutaId)
+          && incoming().id == existing().id
+          && incoming().scope == existing().scope
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().tipoMinuta == existing().tipoMinuta
+          && incoming().autorNome == existing().autorNome
+          && incoming().criadoEm == existing().criadoEm
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'processoId', 'processoNumero', 'anoExercicio', 'edificacao',
+            'tipoAcao', 'instrucao', 'statusExecucao', 'concluidoPor',
+            'concluidoPorUid', 'concluidoEm', 'observacaoEquipe',
+            'arquivado', 'ordem', 'schemaVersion', 'atualizadoEm', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(workspaceId) && isValidId(minutaId) && isWorkspaceScope(workspaceId);
+      }
+
+      // ── V2: Modelos Unificados (Textos DGST + FUNESBOM) ──
+      match /modelos/{modeloId} {
+        allow get: if isValidId(workspaceId) && isValidId(modeloId) && isWorkspaceScope(workspaceId);
+        allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
+
+        allow create: if isValidId(workspaceId)
+          && isValidId(modeloId)
+          && isWorkspaceScope(workspaceId)
+          && isValidModeloDocumento(incoming(), workspaceId, modeloId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+            || existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId))
+          );
+
+        allow update: if isValidId(workspaceId)
+          && isValidId(modeloId)
+          && isWorkspaceScope(workspaceId)
+          && isValidModeloDocumento(incoming(), workspaceId, modeloId)
+          && incoming().id == existing().id
+          && incoming().scope == existing().scope
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().origemModulo == existing().origemModulo
+          && incoming().criadoEm == existing().criadoEm
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'titulo', 'subtitulo', 'categoria', 'instrucaoImportante',
+            'conteudo', 'pdfPath', 'pdfFileName', 'isPadrao', 'ordem',
+            'schemaVersion', 'atualizadoEm', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(workspaceId) && isValidId(modeloId) && isWorkspaceScope(workspaceId);
+      }
+
+      // ── V2: Estatísticas Anuais Consolidadas (2014–Presente) ──
+      match /estatisticasAnuais/{yearId} {
+        allow get: if isValidId(workspaceId) && isValidYearId(yearId) && isWorkspaceScope(workspaceId);
+        allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
+
+        allow create: if isValidId(workspaceId)
+          && isValidYearId(yearId)
+          && isWorkspaceScope(workspaceId)
+          && isValidResumoAnualKPI(incoming(), workspaceId, yearId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+            || existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId))
+          );
+
+        allow update: if isValidId(workspaceId)
+          && isValidYearId(yearId)
+          && isWorkspaceScope(workspaceId)
+          && isValidResumoAnualKPI(incoming(), workspaceId, yearId)
+          && incoming().id == existing().id
+          && incoming().ano == existing().ano
+          && incoming().scope == existing().scope
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'totalProcessos', 'totalFiscalizacoes', 'notificacoesAtivas',
+            'autosInfracao', 'vencidos', 'encerrados', 'migradoV2Count',
+            'atualizadoEm', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(workspaceId) && isValidYearId(yearId) && isWorkspaceScope(workspaceId);
+      }
+
+      // ── Fiscalizações (V1 & V2 compatível + subcoleção atos) ──
+      match /fiscalizacoes/{fiscalizacaoId} {
+        allow get: if isValidId(workspaceId) && isValidId(fiscalizacaoId) && isWorkspaceScope(workspaceId);
+        allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
+
+        allow create: if isValidId(workspaceId)
+          && isValidId(fiscalizacaoId)
+          && isWorkspaceScope(workspaceId)
+          && isValidFiscalizacao(incoming(), workspaceId, fiscalizacaoId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+            || existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId))
+          );
+
+        allow update: if isValidId(workspaceId)
+          && isValidId(fiscalizacaoId)
+          && isWorkspaceScope(workspaceId)
+          && isValidFiscalizacao(incoming(), workspaceId, fiscalizacaoId)
+          && incoming().id == existing().id
+          && incoming().scope == existing().scope
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'schemaVersion', 'codigo', 'edificacao', 'documentoCpfCnpj', 'cpfCnpjLimpo',
+            'enderecoCompleto', 'municipio', 'processoVinculado', 'status',
+            'dataExpedicao', 'dataExpedicaoISO', 'dataValidade', 'dataValidadeISO',
+            'anoExpedicao', 'rgFiscal', 'fiscalResponsavel', 'orgaoPrincipal',
+            'ultimoNumeroAto', 'historicoAtos', 'historicoTexto', 'redacao',
+            'observacoes', 'tokensBusca', 'atualizadoEm', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(workspaceId) && isValidId(fiscalizacaoId) && isWorkspaceScope(workspaceId);
+
+        match /atos/{atoId} {
+          allow get: if isValidId(workspaceId) && isValidId(fiscalizacaoId) && isValidId(atoId) && isWorkspaceScope(workspaceId);
+          allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
+
+          allow create: if isValidId(workspaceId)
+            && isValidId(fiscalizacaoId)
+            && isValidId(atoId)
+            && isWorkspaceScope(workspaceId)
+            && isValidFiscalizacaoAto(incoming(), workspaceId, fiscalizacaoId, atoId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && (
+              exists(/databases/$(database)/documents/workspaces/$(workspaceId)/fiscalizacoes/$(fiscalizacaoId))
+              || existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/fiscalizacoes/$(fiscalizacaoId))
+            );
+
+          allow update: if isValidId(workspaceId)
+            && isValidId(fiscalizacaoId)
+            && isValidId(atoId)
+            && isWorkspaceScope(workspaceId)
+            && isValidFiscalizacaoAto(incoming(), workspaceId, fiscalizacaoId, atoId)
+            && incoming().id == existing().id
+            && incoming().scope == existing().scope
+            && incoming().fiscalizacaoId == existing().fiscalizacaoId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['data', 'tipoAto', 'numeroAto', 'orgao', 'observacao', 'updatedAt']);
+
+          allow delete: if isValidId(workspaceId) && isValidId(fiscalizacaoId) && isValidId(atoId) && isWorkspaceScope(workspaceId);
+        }
+      }
+
+      // ── Legado V1: Exercícios Anuais e Notificações (Leitura Dupla & Migração) ──
       match /years/{yearId} {
         allow get: if isValidId(workspaceId) && isValidYearId(yearId) && isWorkspaceScope(workspaceId);
         allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
@@ -553,17 +1053,15 @@ service cloud.firestore {
 
         allow delete: if isValidId(workspaceId) && isValidYearId(yearId) && isWorkspaceScope(workspaceId);
 
-        // Processos e Notificações SST do Exercício
         match /notifications/{notificationId} {
-          allow get: if isValidId(workspaceId) && isValidYearId(yearId) && isValidId(notificationId)
-            && isWorkspaceScope(workspaceId);
+          allow get: if isValidId(workspaceId) && isValidYearId(yearId) && isValidId(notificationId) && isWorkspaceScope(workspaceId);
           allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
 
           allow create: if isValidId(workspaceId)
             && isValidYearId(yearId)
             && isValidId(notificationId)
             && isWorkspaceScope(workspaceId)
-            && isValidNotification(incoming(), workspaceId, yearId, notificationId)
+            && isValidNotificationV1(incoming(), workspaceId, yearId, notificationId)
             && incoming().createdAt == request.time
             && incoming().updatedAt == request.time
             && (
@@ -575,55 +1073,20 @@ service cloud.firestore {
             && isValidYearId(yearId)
             && isValidId(notificationId)
             && isWorkspaceScope(workspaceId)
-            && isValidNotification(incoming(), workspaceId, yearId, notificationId)
-            && isValidNotificationUpdateState(incoming(), existing());
+            && isValidNotificationV1(incoming(), workspaceId, yearId, notificationId)
+            && incoming().id == existing().id
+            && incoming().scope == existing().scope
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().anoExercicio == existing().anoExercicio
+            && incoming().criadoEm == existing().criadoEm
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time;
 
-          allow delete: if isValidId(workspaceId)
-            && isValidYearId(yearId)
-            && isValidId(notificationId)
-            && isWorkspaceScope(workspaceId);
+          allow delete: if isValidId(workspaceId) && isValidYearId(yearId) && isValidId(notificationId) && isWorkspaceScope(workspaceId);
         }
       }
 
-      // Módulo de Fiscalizações Compartilhado (DGST - 10º GBM)
-      match /fiscalizacoes/{fiscalizacaoId} {
-        allow get: if isValidId(workspaceId) && isValidId(fiscalizacaoId) && isWorkspaceScope(workspaceId);
-        allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
-
-        allow create: if isValidId(workspaceId)
-          && isValidId(fiscalizacaoId)
-          && isWorkspaceScope(workspaceId)
-          && isValidFiscalizacao(incoming(), workspaceId, fiscalizacaoId)
-          && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && (
-            exists(/databases/$(database)/documents/workspaces/$(workspaceId))
-            || existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId))
-          );
-
-        allow update: if isValidId(workspaceId)
-          && isValidId(fiscalizacaoId)
-          && isWorkspaceScope(workspaceId)
-          && isValidFiscalizacao(incoming(), workspaceId, fiscalizacaoId)
-          && incoming().id == existing().id
-          && incoming().scope == existing().scope
-          && incoming().ownerUid == existing().ownerUid
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'codigo', 'edificacao', 'documentoCpfCnpj', 'enderecoCompleto',
-            'municipio', 'processoVinculado', 'status', 'dataExpedicao',
-            'dataValidade', 'anoExpedicao', 'rgFiscal', 'fiscalResponsavel',
-            'orgaoPrincipal', 'ultimoNumeroAto', 'historicoAtos', 'historicoTexto',
-            'redacao', 'observacoes', 'atualizadoEm', 'updatedAt'
-          ]);
-
-        allow delete: if isValidId(workspaceId)
-          && isValidId(fiscalizacaoId)
-          && isWorkspaceScope(workspaceId);
-      }
-
-      // Modelos de Textos Padronizados Compartilhados (LE, CAA e personalizados)
+      // ── Legado V1: Modelos de Textos e FUNESBOM (Leitura Dupla & Migração) ──
       match /textTemplates/{templateId} {
         allow get: if isValidId(workspaceId) && isValidId(templateId) && isWorkspaceScope(workspaceId);
         allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
@@ -631,7 +1094,7 @@ service cloud.firestore {
         allow create: if isValidId(workspaceId)
           && isValidId(templateId)
           && isWorkspaceScope(workspaceId)
-          && isValidTextTemplate(incoming(), workspaceId, templateId)
+          && isValidTextTemplateV1(incoming(), workspaceId, templateId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && (
@@ -642,7 +1105,7 @@ service cloud.firestore {
         allow update: if isValidId(workspaceId)
           && isValidId(templateId)
           && isWorkspaceScope(workspaceId)
-          && isValidTextTemplate(incoming(), workspaceId, templateId)
+          && isValidTextTemplateV1(incoming(), workspaceId, templateId)
           && incoming().id == existing().id
           && incoming().scope == existing().scope
           && incoming().ownerUid == existing().ownerUid
@@ -653,9 +1116,40 @@ service cloud.firestore {
             'conteudo', 'isPadrao', 'ordem', 'atualizadoEm', 'updatedAt'
           ]);
 
-        allow delete: if isValidId(workspaceId)
+        allow delete: if isValidId(workspaceId) && isValidId(templateId) && isWorkspaceScope(workspaceId);
+      }
+
+      match /funesbomTemplates/{templateId} {
+        allow get: if isValidId(workspaceId) && isValidId(templateId) && isWorkspaceScope(workspaceId);
+        allow list: if isWorkspaceScope(workspaceId) && resource.data.scope == workspaceId;
+
+        allow create: if isValidId(workspaceId)
           && isValidId(templateId)
-          && isWorkspaceScope(workspaceId);
+          && isWorkspaceScope(workspaceId)
+          && isValidFunesbomTemplateV1(incoming(), workspaceId, templateId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+            || existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId))
+          );
+
+        allow update: if isValidId(workspaceId)
+          && isValidId(templateId)
+          && isWorkspaceScope(workspaceId)
+          && isValidFunesbomTemplateV1(incoming(), workspaceId, templateId)
+          && incoming().id == existing().id
+          && incoming().scope == existing().scope
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'titulo', 'subtitulo', 'categoria', 'instrucaoImportante',
+            'conteudo', 'pdfPath', 'pdfFileName', 'isPadrao', 'ordem',
+            'atualizadoEm', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(workspaceId) && isValidId(templateId) && isWorkspaceScope(workspaceId);
       }
     }
 

@@ -319,9 +319,26 @@ function isPlaceholderAddress(addr?: BuildingNotification['endereco']): boolean 
 }
 
 function isPlaceholderRequerente(req?: string): boolean {
-  const val = (req || '').trim();
+  const val = (req || '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
   if (!val) return true;
-  return /^processo\s*n[ºo°]?\s*\d+$/i.test(val) || val === '-' || val === '- - - -';
+  return (
+    /^PROCESSO\s*N[O°º]?\s*\d+$/.test(val) ||
+    val === '-' ||
+    val === '- - - -' ||
+    val === 'NAO' ||
+    val === 'NAO INFORMADO' ||
+    val === 'SEM INFORMACAO' ||
+    val === 'SEM REQUERENTE' ||
+    val === 'REQUERENTE DGST' ||
+    val === 'A DEFINIR' ||
+    val === 'A INFORMAR' ||
+    val === 'NAO IDENTIFICADO'
+  );
 }
 
 function normalizeProntoDate(val?: string | null): string {
@@ -447,25 +464,77 @@ export function buildDgstCorrelationPlan(
           }
         : existing.endereco;
 
-      const nextRequerente = isPlaceholderRequerente(existing.requerente || existing.edificacao)
+      const requerenteUpdated =
+        isPlaceholderRequerente(existing.requerente || existing.edificacao) &&
+        !isPlaceholderRequerente(dgst.requerente);
+      const nextRequerente = requerenteUpdated
         ? dgst.requerente
         : (existing.requerente || existing.edificacao);
 
-      const nextEntradaSST =
-        existing.detalhesSST?.entradaSST ||
-        existing.dataEntrada ||
-        dgst.dataEntradaBR;
+      const toIsoYmd = (val?: string | null): string => {
+        const s = (val || '').trim();
+        if (!s) return '';
+        const isoM = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (isoM) return `${isoM[1]}-${isoM[2]}-${isoM[3]}`;
+        const brM = s.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+        if (brM) return `${brM[3]}-${brM[2]}-${brM[1]}`;
+        return '';
+      };
+
+      const prevEntradaRaw = existing.detalhesSST?.entradaSST || existing.dataEntrada || '';
+      const prevEntradaISO = toIsoYmd(prevEntradaRaw);
+      const incomingEntradaISO = toIsoYmd(dgst.dataEntradaBR);
+      const createdDates = new Set<string>();
+      const criadoIso = toIsoYmd(existing.criadoEm);
+      if (criadoIso) createdDates.add(criadoIso);
+      const createLog = (existing.historico || []).find((h) => h?.id?.startsWith('log-create-dgst-'));
+      const createLogIso = toIsoYmd(createLog?.data);
+      if (createLogIso) createdDates.add(createLogIso);
+      const createdFromLista =
+        Boolean(existing.dadosDgst?.blocosRecebidos?.includes('processos_lista')) ||
+        Boolean(createLog && /Lista de Processos/i.test(createLog.detalhes || ''));
+      const refProntoISO = toIsoYmd(nextPronto || existing.detalhesSST?.dataPronto);
+      const refEntregueISO = toIsoYmd(existing.detalhesSST?.dataEntregue);
+
+      const shouldReplaceEntrada =
+        Boolean(dgst.dataEntradaBR && incomingEntradaISO) &&
+        incomingEntradaISO !== prevEntradaISO &&
+        (!prevEntradaISO ||
+          (createdDates.has(prevEntradaISO) &&
+            (createdFromLista || (existing.id.startsWith('dgst_') && incomingEntradaISO < prevEntradaISO))) ||
+          (Boolean(dgst.ano) &&
+            prevEntradaISO.slice(0, 4) > dgst.ano &&
+            incomingEntradaISO.slice(0, 4) <= dgst.ano) ||
+          (Boolean(refProntoISO) && prevEntradaISO > refProntoISO && incomingEntradaISO <= refProntoISO) ||
+          (Boolean(refEntregueISO) && prevEntradaISO > refEntregueISO && incomingEntradaISO <= refEntregueISO));
+
+      const nextEntradaSST = shouldReplaceEntrada
+        ? dgst.dataEntradaBR
+        : existing.detalhesSST?.entradaSST || existing.dataEntrada || dgst.dataEntradaBR;
+      const prevEntradaObmISO = toIsoYmd(existing.detalhesSST?.entradaOBM);
+      const nextEntradaOBM =
+        shouldReplaceEntrada && (!prevEntradaObmISO || prevEntradaObmISO === prevEntradaISO)
+          ? dgst.dataEntradaBR
+          : existing.detalhesSST?.entradaOBM;
 
       const nextDetalhesSST = {
         ...(existing.detalhesSST || {}),
         codigo: dgst.codigo || existing.detalhesSST?.codigo || '',
         entradaSST: nextEntradaSST || '',
+        ...(nextEntradaOBM ? { entradaOBM: nextEntradaOBM } : {}),
         ...(nextPronto ? { dataPronto: nextPronto } : {}),
         localizacao: nextLocalizacao,
       };
 
       const tipoFinal = existing.tipoProcesso || inferTipoProcessoPorCodigo(dgst.codigo);
-      const dataEntradaFinal = existing.dataEntrada || existing.dataExpedicao || dgst.dataEntradaBR;
+      const dataEntradaFinal = shouldReplaceEntrada
+        ? incomingEntradaISO || dgst.dataEntradaBR
+        : existing.dataEntrada || existing.dataExpedicao || dgst.dataEntradaBR;
+      const prevExpedicaoISO = toIsoYmd(existing.dataExpedicao);
+      const dataExpedicaoFinal =
+        shouldReplaceEntrada && (!prevExpedicaoISO || prevExpedicaoISO === prevEntradaISO)
+          ? dataEntradaFinal
+          : existing.dataExpedicao || dgst.dataEntradaBR;
 
       const prazoCalc = calcularPrazoProcesso({
         dataEntrada: dataEntradaFinal,
@@ -481,6 +550,13 @@ export function buildDgstCorrelationPlan(
 
       const changesSummary: string[] = [];
       if (processoUpdated) changesSummary.push(`Processo padronizado para ${dgst.e27Processo}`);
+      if (shouldReplaceEntrada && nextEntradaSST) {
+        changesSummary.push(
+          prevEntradaRaw
+            ? `Entrada SST corrigida (${prevEntradaRaw} → ${nextEntradaSST})`
+            : `Entrada SST lançada: ${nextEntradaSST}`
+        );
+      }
       if (hadNoProntoBefore && nextPronto) changesSummary.push(`Data do Pronto lançada: ${nextPronto}`);
       else if (nextPronto !== prevPronto && nextPronto) {
         changesSummary.push(`Data do Pronto atualizada (${prevPronto} → ${nextPronto})`);
@@ -490,6 +566,9 @@ export function buildDgstCorrelationPlan(
       }
       if (shouldUpdateAddress) {
         changesSummary.push(`Endereço DGST vinculado`);
+      }
+      if (requerenteUpdated) {
+        changesSummary.push(`Requerente preenchido`);
       }
 
       const hasAnyChange = changesSummary.length > 0;
@@ -517,12 +596,20 @@ export function buildDgstCorrelationPlan(
         edificacao: nextRequerente,
         requerente: nextRequerente,
         tipoProcesso: tipoFinal,
-        dataExpedicao: existing.dataExpedicao || dgst.dataEntradaBR,
+        dataExpedicao: dataExpedicaoFinal,
         dataEntrada: dataEntradaFinal,
         dataValidade: nextDataLimite,
         dataTramite: nextDataLimite,
         detalhesSST: nextDetalhesSST,
         endereco: nextEndereco,
+        ...(requerenteUpdated && isPlaceholderRequerente(existing.proprietario?.nomeOuRazaoSocial)
+          ? {
+              proprietario: {
+                ...existing.proprietario,
+                nomeOuRazaoSocial: nextRequerente,
+              },
+            }
+          : {}),
         historico: newLog
           ? [newLog, ...(existing.historico || [])].slice(0, 150)
           : existing.historico || [],
