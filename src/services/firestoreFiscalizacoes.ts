@@ -1,15 +1,16 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
+  getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
   query,
   serverTimestamp,
-  setDoc,
   Unsubscribe,
-  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -22,6 +23,7 @@ import {
 } from '../types/fiscalizacao';
 import {
   buildFiscalizacaoSearchTokens,
+  clampUtf8,
   extractDigits,
   normalizeToISODateSafe,
 } from '../utils/v2Mapping';
@@ -33,9 +35,7 @@ import {
 } from './firestoreNotifications';
 
 function clampStr(val: unknown, maxLen: number): string {
-  if (val === null || val === undefined) return '';
-  const s = String(val);
-  return s.length > maxLen ? s.slice(0, maxLen) : s;
+  return clampUtf8(val, maxLen);
 }
 
 function sanitizeHistoricoAtos(list?: FiscalizacaoAto[]): FiscalizacaoAto[] {
@@ -206,13 +206,40 @@ export async function saveFiscalizacaoToFirestore(
     await ensureUserProfile(auth.currentUser);
   }
   await ensureWorkspaceRoot();
-  const safeId = sanitizeDocId(record.id);
+  let safeId = sanitizeDocId(record.id);
   const nowISO = new Date().toISOString();
   const updatable = buildUpdatableFiscalizacaoFields(record, nowISO);
-  const docPath = `workspaces/${WORKSPACE_ID}/fiscalizacoes/${safeId}`;
-  const docRef = doc(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes', safeId);
+  let docPath = `workspaces/${WORKSPACE_ID}/fiscalizacoes/${safeId}`;
+  let docRef = doc(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes', safeId);
 
   try {
+    // Evita colisão de ID quando um novo registro recebe um código cujo documento já existe no Firestore
+    if (!isEditing) {
+      const existingSnap = await getDocFromServer(docRef)
+        .catch(() => getDoc(docRef))
+        .catch(() => null);
+      if (existingSnap?.exists()) {
+        safeId = sanitizeDocId(`${safeId}-${Date.now().toString(36)}`);
+        docPath = `workspaces/${WORKSPACE_ID}/fiscalizacoes/${safeId}`;
+        docRef = doc(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes', safeId);
+      }
+    }
+
+    const existingAtoIds = new Set<string>();
+    const existingAtoRefs = new Map<string, ReturnType<typeof doc>>();
+    if (isEditing) {
+      const atosSnap = await getDocs(
+        query(
+          collection(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes', safeId, 'atos'),
+          where('scope', '==', WORKSPACE_ID)
+        )
+      ).catch(() => null);
+      atosSnap?.docs.forEach((d) => {
+        existingAtoIds.add(d.id);
+        existingAtoRefs.set(d.id, d.ref);
+      });
+    }
+
     const batch = writeBatch(db);
     if (isEditing) {
       batch.update(docRef, {
@@ -233,25 +260,50 @@ export async function saveFiscalizacaoToFirestore(
 
     // Sincroniza subcoleção /atos/{atoId} para histórico normalizado de atos fiscais
     const sanitizedAtos = (updatable.historicoAtos as FiscalizacaoAto[]) || [];
+    const seenAtoIds = new Set<string>();
     for (let idx = 0; idx < sanitizedAtos.length; idx++) {
       const ato = sanitizedAtos[idx];
-      const safeAtoId = sanitizeDocId(ato.id || `ato-${idx + 1}`);
-      const atoRef = doc(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes', safeId, 'atos', safeAtoId);
-      const atoPayload: Record<string, unknown> = {
-        id: safeAtoId,
-        scope: WORKSPACE_ID,
-        fiscalizacaoId: safeId,
-        data: clampStr(ato.data, 20),
-        tipoAto: clampStr(ato.tipoAto, 80),
-        numeroAto: clampStr(ato.numeroAto, 40),
-        orgao: clampStr(ato.orgao, 40),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      if (ato.observacao) {
-        atoPayload.observacao = clampStr(ato.observacao, 400);
+      let safeAtoId = sanitizeDocId(ato.id || `ato-${idx + 1}`);
+      if (seenAtoIds.has(safeAtoId)) {
+        safeAtoId = sanitizeDocId(`${safeAtoId}-${idx + 1}`);
       }
-      batch.set(atoRef, atoPayload);
+      seenAtoIds.add(safeAtoId);
+      const atoRef = doc(db, 'workspaces', WORKSPACE_ID, 'fiscalizacoes', safeId, 'atos', safeAtoId);
+      if (isEditing && existingAtoIds.has(safeAtoId)) {
+        const updateAtoPayload: Record<string, unknown> = {
+          data: clampStr(ato.data, 20),
+          tipoAto: clampStr(ato.tipoAto, 80),
+          numeroAto: clampStr(ato.numeroAto, 40),
+          orgao: clampStr(ato.orgao, 40),
+          observacao: ato.observacao ? clampStr(ato.observacao, 400) : deleteField(),
+          updatedAt: serverTimestamp(),
+        };
+        batch.update(atoRef, updateAtoPayload);
+      } else {
+        const atoPayload: Record<string, unknown> = {
+          id: safeAtoId,
+          scope: WORKSPACE_ID,
+          fiscalizacaoId: safeId,
+          data: clampStr(ato.data, 20),
+          tipoAto: clampStr(ato.tipoAto, 80),
+          numeroAto: clampStr(ato.numeroAto, 40),
+          orgao: clampStr(ato.orgao, 40),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (ato.observacao) {
+          atoPayload.observacao = clampStr(ato.observacao, 400);
+        }
+        batch.set(atoRef, atoPayload);
+      }
+    }
+
+    if (isEditing) {
+      existingAtoRefs.forEach((ref, id) => {
+        if (!seenAtoIds.has(id)) {
+          batch.delete(ref);
+        }
+      });
     }
 
     await batch.commit();

@@ -909,11 +909,14 @@ export default function App() {
 
   const [filters, setFilters] = useState<FilterState>(defaultFilters);
 
-  // Active Workspace View ('listagem' | 'relatorios' | 'notificacoes' | 'modelos' | 'funesbom' | 'minuta' | 'minutaVistoria')
-  const [activeView, setActiveView] = useState<
-    'listagem' | 'relatorios' | 'notificacoes' | 'modelos' | 'funesbom' | 'minuta' | 'minutaVistoria'
-  >('listagem');
+  // Active Workspace View ('listagem' | 'modelos' | 'minuta')
+  const [activeView, setActiveView] = useState<'listagem' | 'modelos' | 'minuta'>('listagem');
+  const [listagemSubTab, setListagemSubTab] = useState<
+    'processos' | 'fiscalizacoes' | 'relatorios'
+  >('processos');
   const [reportModality, setReportModality] = useState<'processos' | 'fiscalizacao'>('processos');
+  const [modelosSubTab, setModelosSubTab] = useState<'processuais' | 'funesbom'>('processuais');
+  const [minutaSubTab, setMinutaSubTab] = useState<'processual' | 'vistoria'>('processual');
 
   // Assinatura global em tempo real de Fiscalizações / Notificações (com cache persistente local no Firestore)
   useEffect(() => {
@@ -1083,6 +1086,8 @@ export default function App() {
     () => minutasVistoria.filter((m) => !m.arquivado && m.statusExecucao === 'PENDENTE').length,
     [minutasVistoria]
   );
+
+  const totalMinutasPendentesCount = minutasPendentesCount + minutasVistoriaPendentesCount;
 
   // Modals & Print State
   const [isRecordModalOpen, setIsRecordModalOpen] = useState(false);
@@ -2636,6 +2641,7 @@ export default function App() {
       const found = latestActionContextRef.current.notifications.find((n) => n.id === targetId);
       setIsDgstInboxModalOpen(false);
       setActiveView('listagem');
+      setListagemSubTab('processos');
       if (found) {
         setEditingRecord(found);
         setIsRecordModalOpen(true);
@@ -2808,19 +2814,29 @@ export default function App() {
             sessionDisplayLabel || user?.email || user?.displayName || 'Acesso Direto · SST 10º GBM'
           }
           onSignOut={AUTH_GATE_ENABLED ? handleSignOut : undefined}
-          selectedYear={activeView === 'notificacoes' ? fiscalizacaoYear : selectedYear}
+          selectedYear={
+            activeView === 'listagem' && listagemSubTab === 'fiscalizacoes'
+              ? fiscalizacaoYear
+              : selectedYear
+          }
           availableYears={
-            activeView === 'notificacoes' ? availableFiscalizacaoYears : availableYears
+            activeView === 'listagem' && listagemSubTab === 'fiscalizacoes'
+              ? availableFiscalizacaoYears
+              : availableYears
           }
           onSelectYear={
-            activeView === 'notificacoes'
+            activeView === 'listagem' && listagemSubTab === 'fiscalizacoes'
               ? setFiscalizacaoYear
-              : !(activeView === 'relatorios' && reportModality === 'fiscalizacao')
-              ? handleSelectNotificationYear
-              : undefined
+              : !(
+                    activeView === 'listagem' &&
+                    listagemSubTab === 'relatorios' &&
+                    reportModality === 'fiscalizacao'
+                  )
+                ? handleSelectNotificationYear
+                : undefined
           }
           yearScopeHint={
-            activeView === 'notificacoes'
+            activeView === 'listagem' && listagemSubTab === 'fiscalizacoes'
               ? fiscalizacaoYear === 'TODOS'
                 ? 'Exibindo fiscalizações de todos os exercícios cadastrados.'
                 : `Filtrando fiscalizações pelo exercício ${fiscalizacaoYear} (numeração sequencial 1/${fiscalizacaoYear} do mais antigo ao mais atual).`
@@ -2837,6 +2853,9 @@ export default function App() {
           isModelsViewActive={activeView === 'modelos'}
           onGoToModels={() => {
             setHasActivatedModelosTab(true);
+            if (modelosSubTab === 'funesbom') {
+              setHasActivatedFunesbomTab(true);
+            }
             setActiveView('modelos');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
@@ -2854,7 +2873,12 @@ export default function App() {
           <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl shadow-2xs">
             <button
               type="button"
-              onClick={() => setActiveView('listagem')}
+              onClick={() => {
+                if (listagemSubTab === 'fiscalizacoes') {
+                  setHasActivatedNotificacoesTab(true);
+                }
+                setActiveView('listagem');
+              }}
               className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeView === 'listagem'
                   ? 'bg-slate-900 text-white shadow-2xs'
@@ -2862,47 +2886,15 @@ export default function App() {
               }`}
             >
               <Layers className="w-4 h-4" />
-              <span>Listagem de Processos</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('relatorios')}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                activeView === 'relatorios'
-                  ? 'bg-red-700 text-white shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-              }`}
-            >
-              <BarChart3 className="w-4 h-4" />
-              <span>Gráficos e Relatórios Estatísticos</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('notificacoes')}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                activeView === 'notificacoes'
-                  ? 'bg-amber-600 text-white shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-              }`}
-            >
-              <FileWarning className="w-4 h-4" />
-              <span>Fiscalizações</span>
-              {fiscalizacoes.length > 0 && (
-                <span
-                  className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded ${
-                    activeView === 'notificacoes'
-                      ? 'bg-amber-800/70 text-white'
-                      : 'bg-amber-100 text-amber-800'
-                  }`}
-                >
-                  {fiscalizacoes.length}
-                </span>
-              )}
+              <span>Listagem de Processos / Fiscalizações</span>
             </button>
             <button
               type="button"
               onClick={() => {
                 setHasActivatedModelosTab(true);
+                if (modelosSubTab === 'funesbom') {
+                  setHasActivatedFunesbomTab(true);
+                }
                 setActiveView('modelos');
               }}
               className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
@@ -2912,22 +2904,7 @@ export default function App() {
               }`}
             >
               <FileText className="w-4 h-4" />
-              <span>Modelos de Textos</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setHasActivatedFunesbomTab(true);
-                setActiveView('funesbom');
-              }}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                activeView === 'funesbom'
-                  ? 'bg-slate-900 text-white shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-              }`}
-            >
-              <Landmark className="w-4 h-4" />
-              <span>FUNESBOM</span>
+              <span>Modelos para digitação</span>
             </button>
             <button
               type="button"
@@ -2939,8 +2916,8 @@ export default function App() {
               }`}
             >
               <ClipboardList className="w-4 h-4" />
-              <span>Minuta de Andamento</span>
-              {minutasPendentesCount > 0 && (
+              <span>Minutas em andamento</span>
+              {totalMinutasPendentesCount > 0 && (
                 <span
                   className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded tabular-nums ${
                     activeView === 'minuta'
@@ -2948,30 +2925,7 @@ export default function App() {
                       : 'bg-red-100 text-red-800'
                   }`}
                 >
-                  {minutasPendentesCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('minutaVistoria')}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                activeView === 'minutaVistoria'
-                  ? 'bg-red-700 text-white shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-              }`}
-            >
-              <ClipboardCheck className="w-4 h-4" />
-              <span>Minuta de Vistoria/Notificação</span>
-              {minutasVistoriaPendentesCount > 0 && (
-                <span
-                  className={`px-1.5 py-0.5 text-[10px] font-mono font-bold rounded tabular-nums ${
-                    activeView === 'minutaVistoria'
-                      ? 'bg-red-900/70 text-white'
-                      : 'bg-red-100 text-red-800'
-                  }`}
-                >
-                  {minutasVistoriaPendentesCount}
+                  {totalMinutasPendentesCount}
                 </span>
               )}
             </button>
@@ -3087,8 +3041,97 @@ export default function App() {
         )}
 
         {activeView === 'listagem' ? (
-          <>
-            {notifications.length === 0 && (
+          <div className="space-y-4">
+            {/* Separação interna entre Processos, Fiscalizações e Gráficos e Relatórios Estatísticos */}
+            <div className="bg-white border border-slate-200 rounded-xl shadow-xs p-3 sm:px-4 sm:py-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3 print:hidden">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold uppercase tracking-wide text-slate-500 mr-1">
+                  Visualização:
+                </span>
+                <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setListagemSubTab('processos')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      listagemSubTab === 'processos'
+                        ? 'bg-slate-900 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                    }`}
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>Processos</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHasActivatedNotificacoesTab(true);
+                      setListagemSubTab('fiscalizacoes');
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      listagemSubTab === 'fiscalizacoes'
+                        ? 'bg-amber-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                    }`}
+                  >
+                    <FileWarning className="w-3.5 h-3.5" />
+                    <span>Fiscalizações</span>
+                    {fiscalizacoes.length > 0 && (
+                      <span
+                        className={`px-1.5 py-0.2 text-[10px] font-mono font-bold rounded tabular-nums ${
+                          listagemSubTab === 'fiscalizacoes'
+                            ? 'bg-amber-800/70 text-white'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {fiscalizacoes.length}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setListagemSubTab('relatorios')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      listagemSubTab === 'relatorios'
+                        ? 'bg-red-700 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                    }`}
+                  >
+                    <BarChart3 className="w-3.5 h-3.5" />
+                    <span>Gráficos e Relatórios Estatísticos</span>
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (listagemSubTab === 'processos') {
+                    setHasActivatedNotificacoesTab(true);
+                    setListagemSubTab('fiscalizacoes');
+                  } else {
+                    setListagemSubTab('processos');
+                  }
+                }}
+                className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-bold rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  listagemSubTab === 'processos'
+                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                    : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-300'
+                }`}
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                <span>
+                  {listagemSubTab === 'processos'
+                    ? 'Alternar para Fiscalizações'
+                    : 'Alternar para Processos'}
+                </span>
+              </button>
+            </div>
+
+            {listagemSubTab === 'processos' ? (
+              <>
+                {notifications.length === 0 && (
               <div
                 className={`border rounded-xl p-4 shadow-xs space-y-3 ${
                   isSyncing
@@ -3283,62 +3326,361 @@ export default function App() {
               onHydrateNotification={(rec) => {
                 void ensureHydrated(rec);
               }}
-            />
-          </>
-        ) : activeView === 'relatorios' ? (
+                />
+              </>
+            ) : listagemSubTab === 'relatorios' ? (
+              <div className="space-y-4">
+                {/* Seletor / Botão de Intercâmbio de Modalidade Estatística (Assuntos Separados) */}
+                <div className="bg-white border border-slate-200 rounded-xl shadow-xs p-3 sm:px-4 sm:py-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3 print:hidden">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wide text-slate-500 mr-1">
+                      Modalidade Estatística:
+                    </span>
+                    <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg">
+                      <button
+                        type="button"
+                        onClick={() => setReportModality('processos')}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                          reportModality === 'processos'
+                            ? 'bg-red-700 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                        }`}
+                      >
+                        <Layers className="w-3.5 h-3.5" />
+                        <span>Processos Administrativos</span>
+                        <span
+                          className={`px-1.5 py-0.2 text-[10px] font-mono font-bold rounded ${
+                            reportModality === 'processos'
+                              ? 'bg-red-900/60 text-white'
+                              : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {notifications.length}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHasActivatedNotificacoesTab(true);
+                          setReportModality('fiscalizacao');
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                          reportModality === 'fiscalizacao'
+                            ? 'bg-amber-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                        }`}
+                      >
+                        <FileWarning className="w-3.5 h-3.5" />
+                        <span>Fiscalizações</span>
+                        {fiscalizacoes.length > 0 && (
+                          <span
+                            className={`px-1.5 py-0.2 text-[10px] font-mono font-bold rounded ${
+                              reportModality === 'fiscalizacao'
+                                ? 'bg-amber-800/70 text-white'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {fiscalizacoes.length}
+                          </span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (reportModality === 'processos') {
+                        setHasActivatedNotificacoesTab(true);
+                        setReportModality('fiscalizacao');
+                      } else {
+                        setReportModality('processos');
+                      }
+                    }}
+                    className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-bold rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      reportModality === 'processos'
+                        ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                        : 'bg-red-50 hover:bg-red-100 text-red-900 border-red-300'
+                    }`}
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                    <span>
+                      {reportModality === 'processos'
+                        ? 'Alternar para Estatísticas de Fiscalizações'
+                        : 'Alternar para Estatísticas de Processos'}
+                    </span>
+                  </button>
+                </div>
+
+                {reportModality === 'processos' ? (
+                  <Suspense fallback={LazySectionFallback}>
+                    <StatisticalReportDashboard
+                      notifications={notifications}
+                      allYearsNotifications={allYearsNotifications}
+                      isLoadingAllYears={isLoadingAllYears}
+                      onEnsureAllYearsLoaded={() => void loadAllYearsForComparison(false)}
+                      onRefreshAllYears={() => void loadAllYearsForComparison(true)}
+                      selectedYear={selectedYear}
+                      availableYears={availableYears}
+                      onEditRecord={handleEdit}
+                    />
+                  </Suspense>
+                ) : (
+                  <Suspense fallback={LazySectionFallback}>
+                    <FiscalizacaoStatisticalDashboard
+                      records={fiscalizacoes}
+                      isLoading={isFiscalizacoesLoading}
+                      onOpenFiscalizacoesTab={() => {
+                        setActiveView('listagem');
+                        setListagemSubTab('fiscalizacoes');
+                      }}
+                      onSaveRecord={async (rec, isEditing) => {
+                        if (!canAccessDatabase || !effectiveUid) return;
+                        try {
+                          await saveFiscalizacaoToFirestore(effectiveUid, rec, isEditing);
+                          addToast(
+                            'success',
+                            isEditing ? 'Fiscalização atualizada!' : 'Fiscalização cadastrada!',
+                            `Registro #${String(rec.codigo).padStart(4, '0')} (${rec.edificacao}) salvo no Firestore.`
+                          );
+                        } catch (err) {
+                          setFatalError(err instanceof Error ? err : new Error(String(err)));
+                        }
+                      }}
+                    />
+                  </Suspense>
+                )}
+              </div>
+            ) : (
+              <Suspense fallback={LazySectionFallback}>
+                <FiscalizacoesWorkspace
+                  records={fiscalizacoes}
+                  isLoading={isFiscalizacoesLoading}
+                  selectedYear={fiscalizacaoYear}
+                  onSelectYear={setFiscalizacaoYear}
+                  onSaveRecord={async (rec, isEditing) => {
+                    if (!canAccessDatabase || !effectiveUid) return;
+                    try {
+                      await saveFiscalizacaoToFirestore(effectiveUid, rec, isEditing);
+                      addToast(
+                        'success',
+                        isEditing ? 'Notificação atualizada!' : 'Notificação cadastrada!',
+                        `Registro #${String(rec.codigo).padStart(4, '0')} (${rec.edificacao}) salvo no Firestore.`
+                      );
+                    } catch (err) {
+                      setFatalError(err instanceof Error ? err : new Error(String(err)));
+                    }
+                  }}
+                  onDeleteRecord={async (recId) => {
+                    if (!canAccessDatabase || !effectiveUid) return;
+                    try {
+                      await deleteFiscalizacaoFromFirestore(effectiveUid, recId);
+                    } catch (err) {
+                      setFatalError(err instanceof Error ? err : new Error(String(err)));
+                    }
+                  }}
+                  onBatchImport={async (items, replaceExisting, onProgress) => {
+                    if (!canAccessDatabase || !effectiveUid) return 0;
+                    try {
+                      const existingIds = new Set(fiscalizacoes.map((f) => f.id));
+                      return await batchImportFiscalizacoesToFirestore(
+                        effectiveUid,
+                        items,
+                        replaceExisting,
+                        existingIds,
+                        onProgress
+                      );
+                    } catch (err) {
+                      setFatalError(err instanceof Error ? err : new Error(String(err)));
+                      return 0;
+                    }
+                  }}
+                  onClearAll={async () => {
+                    if (!canAccessDatabase || !effectiveUid) return 0;
+                    try {
+                      return await clearAllFiscalizacoesInFirestore(effectiveUid);
+                    } catch (err) {
+                      setFatalError(err instanceof Error ? err : new Error(String(err)));
+                      return 0;
+                    }
+                  }}
+                  onNotify={addToast}
+                />
+              </Suspense>
+            )}
+          </div>
+        ) : activeView === 'modelos' ? (
           <div className="space-y-4">
-            {/* Seletor / Botão de Intercâmbio de Modalidade Estatística (Assuntos Separados) */}
+            {/* Separação interna entre Modelos Processuais e FUNESBOM */}
             <div className="bg-white border border-slate-200 rounded-xl shadow-xs p-3 sm:px-4 sm:py-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3 print:hidden">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-bold uppercase tracking-wide text-slate-500 mr-1">
-                  Modalidade Estatística:
+                  Modelos para Digitação:
                 </span>
                 <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg">
                   <button
                     type="button"
-                    onClick={() => setReportModality('processos')}
+                    onClick={() => {
+                      setHasActivatedModelosTab(true);
+                      setModelosSubTab('processuais');
+                    }}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                      reportModality === 'processos'
-                        ? 'bg-red-700 text-white shadow-2xs'
+                      modelosSubTab === 'processuais'
+                        ? 'bg-slate-900 text-white shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
                     }`}
                   >
-                    <Layers className="w-3.5 h-3.5" />
-                    <span>Processos Administrativos</span>
-                    <span
-                      className={`px-1.5 py-0.2 text-[10px] font-mono font-bold rounded ${
-                        reportModality === 'processos'
-                          ? 'bg-red-900/60 text-white'
-                          : 'bg-slate-200 text-slate-700'
-                      }`}
-                    >
-                      {notifications.length}
-                    </span>
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Processuais</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => {
-                      setHasActivatedNotificacoesTab(true);
-                      setReportModality('fiscalizacao');
+                      setHasActivatedFunesbomTab(true);
+                      setModelosSubTab('funesbom');
                     }}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                      reportModality === 'fiscalizacao'
-                        ? 'bg-amber-600 text-white shadow-2xs'
+                      modelosSubTab === 'funesbom'
+                        ? 'bg-slate-900 text-white shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
                     }`}
                   >
-                    <FileWarning className="w-3.5 h-3.5" />
-                    <span>Fiscalizações</span>
-                    {fiscalizacoes.length > 0 && (
+                    <Landmark className="w-3.5 h-3.5" />
+                    <span>FUNESBOM</span>
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (modelosSubTab === 'processuais') {
+                    setHasActivatedFunesbomTab(true);
+                    setModelosSubTab('funesbom');
+                  } else {
+                    setHasActivatedModelosTab(true);
+                    setModelosSubTab('processuais');
+                  }
+                }}
+                className="inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-bold rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                <span>
+                  {modelosSubTab === 'processuais'
+                    ? 'Alternar para FUNESBOM'
+                    : 'Alternar para Processuais'}
+                </span>
+              </button>
+            </div>
+
+            {modelosSubTab === 'processuais' ? (
+              <Suspense fallback={LazySectionFallback}>
+                <TextModelsWorkspace
+                  customTemplates={textTemplates}
+                  isLoading={isTextTemplatesLoading}
+                  notifications={notifications}
+                  fiscalizacoes={fiscalizacoes}
+                  onSaveTemplate={async (tpl) => {
+                    if (!canAccessDatabase || !effectiveUid) return;
+                    try {
+                      await saveTextTemplateToFirestore(effectiveUid, tpl);
+                    } catch (err) {
+                      setFatalError(err instanceof Error ? err : new Error(String(err)));
+                    }
+                  }}
+                  onDeleteTemplate={async (tplId) => {
+                    if (!canAccessDatabase || !effectiveUid) return;
+                    try {
+                      await deleteTextTemplateFromFirestore(effectiveUid, tplId);
+                    } catch (err) {
+                      setFatalError(err instanceof Error ? err : new Error(String(err)));
+                    }
+                  }}
+                  onNotify={addToast}
+                />
+              </Suspense>
+            ) : (
+              <Suspense fallback={LazySectionFallback}>
+                <FunesbomWorkspace
+                  customTemplates={funesbomTemplates}
+                  isLoading={isFunesbomTemplatesLoading}
+                  notifications={notifications}
+                  onSaveTemplate={async (tpl) => {
+                    if (!canAccessDatabase || !effectiveUid) return;
+                    try {
+                      await saveFunesbomTemplateToFirestore(effectiveUid, tpl);
+                    } catch (err) {
+                      setFatalError(err instanceof Error ? err : new Error(String(err)));
+                    }
+                  }}
+                  onDeleteTemplate={async (tplId) => {
+                    if (!canAccessDatabase || !effectiveUid) return;
+                    try {
+                      await deleteFunesbomTemplateFromFirestore(effectiveUid, tplId);
+                    } catch (err) {
+                      setFatalError(err instanceof Error ? err : new Error(String(err)));
+                    }
+                  }}
+                  onNotify={addToast}
+                />
+              </Suspense>
+            )}
+          </div>
+        ) : activeView === 'minuta' ? (
+          <div className="space-y-4">
+            {/* Separação interna entre Minuta Processual e Minuta de Vistoria/Notificação */}
+            <div className="bg-white border border-slate-200 rounded-xl shadow-xs p-3 sm:px-4 sm:py-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3 print:hidden">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold uppercase tracking-wide text-slate-500 mr-1">
+                  Minutas em Andamento:
+                </span>
+                <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setMinutaSubTab('processual')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      minutaSubTab === 'processual'
+                        ? 'bg-red-700 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                    }`}
+                  >
+                    <ClipboardList className="w-3.5 h-3.5" />
+                    <span>Processual</span>
+                    {minutasPendentesCount > 0 && (
                       <span
-                        className={`px-1.5 py-0.2 text-[10px] font-mono font-bold rounded ${
-                          reportModality === 'fiscalizacao'
-                            ? 'bg-amber-800/70 text-white'
-                            : 'bg-amber-100 text-amber-800'
+                        className={`px-1.5 py-0.2 text-[10px] font-mono font-bold rounded tabular-nums ${
+                          minutaSubTab === 'processual'
+                            ? 'bg-red-900/70 text-white'
+                            : 'bg-red-100 text-red-800'
                         }`}
                       >
-                        {fiscalizacoes.length}
+                        {minutasPendentesCount}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setMinutaSubTab('vistoria')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      minutaSubTab === 'vistoria'
+                        ? 'bg-red-700 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                    }`}
+                  >
+                    <ClipboardCheck className="w-3.5 h-3.5" />
+                    <span>Vistoria/Notificação</span>
+                    {minutasVistoriaPendentesCount > 0 && (
+                      <span
+                        className={`px-1.5 py-0.2 text-[10px] font-mono font-bold rounded tabular-nums ${
+                          minutaSubTab === 'vistoria'
+                            ? 'bg-red-900/70 text-white'
+                            : 'bg-red-100 text-red-800'
+                        }`}
+                      >
+                        {minutasVistoriaPendentesCount}
                       </span>
                     )}
                   </button>
@@ -3347,354 +3689,204 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => {
-                  if (reportModality === 'processos') {
-                    setHasActivatedNotificacoesTab(true);
-                    setReportModality('fiscalizacao');
-                  } else {
-                    setReportModality('processos');
-                  }
-                }}
-                className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-bold rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  reportModality === 'processos'
-                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
-                    : 'bg-red-50 hover:bg-red-100 text-red-900 border-red-300'
-                }`}
+                onClick={() =>
+                  setMinutaSubTab((prev) => (prev === 'processual' ? 'vistoria' : 'processual'))
+                }
+                className="inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-bold rounded-lg border border-red-300 bg-red-50 hover:bg-red-100 text-red-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <ArrowLeftRight className="w-3.5 h-3.5" />
                 <span>
-                  {reportModality === 'processos'
-                    ? 'Alternar para Estatísticas de Fiscalizações'
-                    : 'Alternar para Estatísticas de Processos'}
+                  {minutaSubTab === 'processual'
+                    ? 'Alternar para Vistoria/Notificação'
+                    : 'Alternar para Processual'}
                 </span>
               </button>
             </div>
 
-            {reportModality === 'processos' ? (
+            {minutaSubTab === 'processual' ? (
               <Suspense fallback={LazySectionFallback}>
-                <StatisticalReportDashboard
+                <MinutaAndamentoWorkspace
+                  items={minutasAndamento}
+                  isLoading={isMinutasLoading}
+                  isDiretorAnalise={AUTH_GATE_ENABLED ? isDiretorAnalise : true}
+                  currentUserUid={effectiveUid}
+                  currentUserLabel={
+                    sessionDisplayLabel || user?.email || user?.displayName || 'Acesso Direto · SST 10º GBM'
+                  }
                   notifications={notifications}
-                  allYearsNotifications={allYearsNotifications}
-                  isLoadingAllYears={isLoadingAllYears}
-                  onEnsureAllYearsLoaded={() => void loadAllYearsForComparison(false)}
-                  onRefreshAllYears={() => void loadAllYearsForComparison(true)}
-                  selectedYear={selectedYear}
-                  availableYears={availableYears}
-                  onEditRecord={handleEdit}
+                  onCreateMinuta={async (input) => {
+                    if (!canAccessDatabase || !effectiveUid) return;
+                    await createMinutaAndamento(
+                      effectiveUid,
+                      sessionDisplayLabel || user?.email || user?.displayName || 'Diretor de Análise',
+                      input
+                    );
+                  }}
+                  onUpdateDiretriz={async (item, patch) => {
+                    await updateMinutaDiretriz(item, patch);
+                  }}
+                  onUpdateExecucaoEquipe={async (item, params) => {
+                    await updateMinutaExecucaoEquipe(item, params);
+                  }}
+                  onArchiveCompleted={async (allItems) => {
+                    const count = await archiveCompletedMinutas(allItems);
+                    if (count > 0) {
+                      addToast(
+                        'success',
+                        'Itens prontos arquivados!',
+                        `${count} determinação(ões) concluída(s) movida(s) para Arquivados.`
+                      );
+                    }
+                  }}
+                  onDeleteMinuta={async (minutaId) => {
+                    await deleteMinutaAndamento(minutaId);
+                    addToast('info', 'Item removido da Minuta de Andamento.');
+                  }}
+                  onOpenProcess={(processId, processNumero) => {
+                    const byId = processId ? notifications.find((n) => n.id === processId) : undefined;
+                    const cleanNum = (processNumero || '').replace(/[^\d]/g, '');
+                    const byNum =
+                      byId ||
+                      notifications.find(
+                        (n) =>
+                          (cleanNum && String(n.numero) === cleanNum) ||
+                          (processNumero &&
+                            (n.processo || '').toLowerCase() === processNumero.toLowerCase())
+                      );
+                    if (byNum) {
+                      handleEdit(byNum);
+                    } else {
+                      addToast(
+                        'info',
+                        'Processo não encontrado no exercício atual',
+                        'Altere o Ano de Exercício no cabeçalho para "Todos os Anos" se o processo for de outro exercício.'
+                      );
+                    }
+                  }}
+                  onPushBilheteToProcess={async (targetProc, textoBilhete, actorName) => {
+                    const hydratedProc =
+                      targetProc._hydrated === false
+                        ? await ensureHydrated(targetProc).catch(() => targetProc)
+                        : targetProc;
+                    const todayBR = new Date().toLocaleDateString('pt-BR');
+                    const nowTimeBR = new Date().toLocaleTimeString('pt-BR', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    });
+                    const nowISO = new Date().toISOString();
+                    const existingBilhetes = Array.isArray(hydratedProc.detalhesSST?.listaBilhetes)
+                      ? hydratedProc.detalhesSST.listaBilhetes
+                      : [];
+                    const nextOrdem = existingBilhetes.length + 1;
+                    const novoBilhete = {
+                      id: `bilhete-minuta-${Date.now()}`,
+                      ordem: nextOrdem,
+                      tipo: (nextOrdem === 1 ? 'primeiro' : 'intermediario') as
+                        | 'primeiro'
+                        | 'intermediario'
+                        | 'ultimo',
+                      tipoDetalhe: 'BILHETE' as const,
+                      rotulo: `${nextOrdem}º Bilhete (Minuta)`,
+                      data: todayBR,
+                      dias: 0,
+                      autoContagemDias: true,
+                      statusOuParecer: 'EMITIDO',
+                      despacho: textoBilhete.slice(0, 500),
+                      autor: actorName.slice(0, 120),
+                    };
+
+                    const updatedProc: BuildingNotification = {
+                      ...hydratedProc,
+                      detalhesSST: {
+                        ...(hydratedProc.detalhesSST || {}),
+                        dataBilhete: hydratedProc.detalhesSST?.dataBilhete || todayBR,
+                        ultimoBilhete: todayBR,
+                        listaBilhetes: [...existingBilhetes, novoBilhete],
+                      },
+                      historico: [
+                        {
+                          id: `log-minuta-bilhete-${Date.now()}`,
+                          data: `${todayBR} ${nowTimeBR}`,
+                          autor: actorName,
+                          acao: 'Bilhete via Minuta de Andamento',
+                          detalhes: textoBilhete.slice(0, 1000),
+                        },
+                        ...(hydratedProc.historico || []),
+                      ].slice(0, 150),
+                      atualizadoEm: nowISO,
+                    };
+
+                    await handleUpdateNotification(updatedProc);
+                  }}
+                  onNotify={addToast}
                 />
               </Suspense>
             ) : (
               <Suspense fallback={LazySectionFallback}>
-                <FiscalizacaoStatisticalDashboard
-                  records={fiscalizacoes}
-                  isLoading={isFiscalizacoesLoading}
-                  onOpenFiscalizacoesTab={() => setActiveView('notificacoes')}
-                  onSaveRecord={async (rec, isEditing) => {
+                <MinutaVistoriaWorkspace
+                  items={minutasVistoria}
+                  isLoading={isMinutasVistoriaLoading}
+                  isDiretorAnalise={AUTH_GATE_ENABLED ? isDiretorAnalise : true}
+                  currentUserUid={effectiveUid}
+                  currentUserLabel={
+                    sessionDisplayLabel || user?.email || user?.displayName || 'Acesso Direto · SST 10º GBM'
+                  }
+                  notifications={notifications}
+                  onCreateMinuta={async (input) => {
                     if (!canAccessDatabase || !effectiveUid) return;
-                    try {
-                      await saveFiscalizacaoToFirestore(effectiveUid, rec, isEditing);
+                    await createMinutaVistoria(
+                      effectiveUid,
+                      sessionDisplayLabel || user?.email || user?.displayName || 'Diretor de Análise',
+                      input
+                    );
+                  }}
+                  onUpdateDiretriz={async (item, patch) => {
+                    await updateMinutaVistoriaDiretriz(item, patch);
+                  }}
+                  onUpdateExecucaoEquipe={async (item, params) => {
+                    await updateMinutaVistoriaExecucaoEquipe(item, params);
+                  }}
+                  onArchiveCompleted={async (allItems) => {
+                    const count = await archiveCompletedMinutasVistoria(allItems);
+                    if (count > 0) {
                       addToast(
                         'success',
-                        isEditing ? 'Fiscalização atualizada!' : 'Fiscalização cadastrada!',
-                        `Registro #${String(rec.codigo).padStart(4, '0')} (${rec.edificacao}) salvo no Firestore.`
+                        'Itens prontos arquivados!',
+                        `${count} registro(s) concluído(s) movido(s) para Arquivados.`
                       );
-                    } catch (err) {
-                      setFatalError(err instanceof Error ? err : new Error(String(err)));
                     }
                   }}
+                  onDeleteMinuta={async (minutaId) => {
+                    await deleteMinutaVistoria(minutaId);
+                    addToast('info', 'Item removido da Minuta de Vistoria/Notificação.');
+                  }}
+                  onOpenProcess={(processId, processNumero) => {
+                    const byId = processId ? notifications.find((n) => n.id === processId) : undefined;
+                    const cleanNum = (processNumero || '').replace(/[^\d]/g, '');
+                    const byNum =
+                      byId ||
+                      notifications.find(
+                        (n) =>
+                          (cleanNum && String(n.numero) === cleanNum) ||
+                          (processNumero &&
+                            (n.processo || '').toLowerCase() === processNumero.toLowerCase())
+                      );
+                    if (byNum) {
+                      handleEdit(byNum);
+                    } else {
+                      addToast(
+                        'info',
+                        'Processo não encontrado no exercício atual',
+                        'Altere o Ano de Exercício no cabeçalho para "Todos os Anos" se o processo for de outro exercício.'
+                      );
+                    }
+                  }}
+                  onNotify={addToast}
                 />
               </Suspense>
             )}
           </div>
-        ) : activeView === 'modelos' ? (
-          <Suspense fallback={LazySectionFallback}>
-            <TextModelsWorkspace
-              customTemplates={textTemplates}
-              isLoading={isTextTemplatesLoading}
-              notifications={notifications}
-              fiscalizacoes={fiscalizacoes}
-              onSaveTemplate={async (tpl) => {
-                if (!canAccessDatabase || !effectiveUid) return;
-                try {
-                  await saveTextTemplateToFirestore(effectiveUid, tpl);
-                } catch (err) {
-                  setFatalError(err instanceof Error ? err : new Error(String(err)));
-                }
-              }}
-              onDeleteTemplate={async (tplId) => {
-                if (!canAccessDatabase || !effectiveUid) return;
-                try {
-                  await deleteTextTemplateFromFirestore(effectiveUid, tplId);
-                } catch (err) {
-                  setFatalError(err instanceof Error ? err : new Error(String(err)));
-                }
-              }}
-              onNotify={addToast}
-            />
-          </Suspense>
-        ) : activeView === 'funesbom' ? (
-          <Suspense fallback={LazySectionFallback}>
-            <FunesbomWorkspace
-              customTemplates={funesbomTemplates}
-              isLoading={isFunesbomTemplatesLoading}
-              notifications={notifications}
-              onSaveTemplate={async (tpl) => {
-                if (!canAccessDatabase || !effectiveUid) return;
-                try {
-                  await saveFunesbomTemplateToFirestore(effectiveUid, tpl);
-                } catch (err) {
-                  setFatalError(err instanceof Error ? err : new Error(String(err)));
-                }
-              }}
-              onDeleteTemplate={async (tplId) => {
-                if (!canAccessDatabase || !effectiveUid) return;
-                try {
-                  await deleteFunesbomTemplateFromFirestore(effectiveUid, tplId);
-                } catch (err) {
-                  setFatalError(err instanceof Error ? err : new Error(String(err)));
-                }
-              }}
-              onNotify={addToast}
-            />
-          </Suspense>
-        ) : activeView === 'minuta' ? (
-          <Suspense fallback={LazySectionFallback}>
-            <MinutaAndamentoWorkspace
-              items={minutasAndamento}
-              isLoading={isMinutasLoading}
-              isDiretorAnalise={AUTH_GATE_ENABLED ? isDiretorAnalise : true}
-              currentUserUid={effectiveUid}
-              currentUserLabel={
-                sessionDisplayLabel || user?.email || user?.displayName || 'Acesso Direto · SST 10º GBM'
-              }
-              notifications={notifications}
-              onCreateMinuta={async (input) => {
-                if (!canAccessDatabase || !effectiveUid) return;
-                await createMinutaAndamento(
-                  effectiveUid,
-                  sessionDisplayLabel || user?.email || user?.displayName || 'Diretor de Análise',
-                  input
-                );
-              }}
-              onUpdateDiretriz={async (item, patch) => {
-                await updateMinutaDiretriz(item, patch);
-              }}
-              onUpdateExecucaoEquipe={async (item, params) => {
-                await updateMinutaExecucaoEquipe(item, params);
-              }}
-              onArchiveCompleted={async (allItems) => {
-                const count = await archiveCompletedMinutas(allItems);
-                if (count > 0) {
-                  addToast(
-                    'success',
-                    'Itens prontos arquivados!',
-                    `${count} determinação(ões) concluída(s) movida(s) para Arquivados.`
-                  );
-                }
-              }}
-              onDeleteMinuta={async (minutaId) => {
-                await deleteMinutaAndamento(minutaId);
-                addToast('info', 'Item removido da Minuta de Andamento.');
-              }}
-              onOpenProcess={(processId, processNumero) => {
-                const byId = processId ? notifications.find((n) => n.id === processId) : undefined;
-                const cleanNum = (processNumero || '').replace(/[^\d]/g, '');
-                const byNum =
-                  byId ||
-                  notifications.find(
-                    (n) =>
-                      (cleanNum && String(n.numero) === cleanNum) ||
-                      (processNumero &&
-                        (n.processo || '').toLowerCase() === processNumero.toLowerCase())
-                  );
-                if (byNum) {
-                  handleEdit(byNum);
-                } else {
-                  addToast(
-                    'info',
-                    'Processo não encontrado no exercício atual',
-                    'Altere o Ano de Exercício no cabeçalho para "Todos os Anos" se o processo for de outro exercício.'
-                  );
-                }
-              }}
-              onPushBilheteToProcess={async (targetProc, textoBilhete, actorName) => {
-                const hydratedProc =
-                  targetProc._hydrated === false
-                    ? await ensureHydrated(targetProc).catch(() => targetProc)
-                    : targetProc;
-                const todayBR = new Date().toLocaleDateString('pt-BR');
-                const nowTimeBR = new Date().toLocaleTimeString('pt-BR', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                });
-                const nowISO = new Date().toISOString();
-                const existingBilhetes = Array.isArray(hydratedProc.detalhesSST?.listaBilhetes)
-                  ? hydratedProc.detalhesSST.listaBilhetes
-                  : [];
-                const nextOrdem = existingBilhetes.length + 1;
-                const novoBilhete = {
-                  id: `bilhete-minuta-${Date.now()}`,
-                  ordem: nextOrdem,
-                  tipo: (nextOrdem === 1 ? 'primeiro' : 'intermediario') as
-                    | 'primeiro'
-                    | 'intermediario'
-                    | 'ultimo',
-                  tipoDetalhe: 'BILHETE' as const,
-                  rotulo: `${nextOrdem}º Bilhete (Minuta)`,
-                  data: todayBR,
-                  dias: 0,
-                  autoContagemDias: true,
-                  statusOuParecer: 'EMITIDO',
-                  despacho: textoBilhete.slice(0, 500),
-                  autor: actorName.slice(0, 120),
-                };
-
-                const updatedProc: BuildingNotification = {
-                  ...hydratedProc,
-                  detalhesSST: {
-                    ...(hydratedProc.detalhesSST || {}),
-                    dataBilhete: hydratedProc.detalhesSST?.dataBilhete || todayBR,
-                    ultimoBilhete: todayBR,
-                    listaBilhetes: [...existingBilhetes, novoBilhete],
-                  },
-                  historico: [
-                    {
-                      id: `log-minuta-bilhete-${Date.now()}`,
-                      data: `${todayBR} ${nowTimeBR}`,
-                      autor: actorName,
-                      acao: 'Bilhete via Minuta de Andamento',
-                      detalhes: textoBilhete.slice(0, 1000),
-                    },
-                    ...(hydratedProc.historico || []),
-                  ].slice(0, 150),
-                  atualizadoEm: nowISO,
-                };
-
-                await handleUpdateNotification(updatedProc);
-              }}
-              onNotify={addToast}
-            />
-          </Suspense>
-        ) : activeView === 'minutaVistoria' ? (
-          <Suspense fallback={LazySectionFallback}>
-            <MinutaVistoriaWorkspace
-              items={minutasVistoria}
-              isLoading={isMinutasVistoriaLoading}
-              isDiretorAnalise={AUTH_GATE_ENABLED ? isDiretorAnalise : true}
-              currentUserUid={effectiveUid}
-              currentUserLabel={
-                sessionDisplayLabel || user?.email || user?.displayName || 'Acesso Direto · SST 10º GBM'
-              }
-              notifications={notifications}
-              onCreateMinuta={async (input) => {
-                if (!canAccessDatabase || !effectiveUid) return;
-                await createMinutaVistoria(
-                  effectiveUid,
-                  sessionDisplayLabel || user?.email || user?.displayName || 'Diretor de Análise',
-                  input
-                );
-              }}
-              onUpdateDiretriz={async (item, patch) => {
-                await updateMinutaVistoriaDiretriz(item, patch);
-              }}
-              onUpdateExecucaoEquipe={async (item, params) => {
-                await updateMinutaVistoriaExecucaoEquipe(item, params);
-              }}
-              onArchiveCompleted={async (allItems) => {
-                const count = await archiveCompletedMinutasVistoria(allItems);
-                if (count > 0) {
-                  addToast(
-                    'success',
-                    'Itens prontos arquivados!',
-                    `${count} registro(s) concluído(s) movido(s) para Arquivados.`
-                  );
-                }
-              }}
-              onDeleteMinuta={async (minutaId) => {
-                await deleteMinutaVistoria(minutaId);
-                addToast('info', 'Item removido da Minuta de Vistoria/Notificação.');
-              }}
-              onOpenProcess={(processId, processNumero) => {
-                const byId = processId ? notifications.find((n) => n.id === processId) : undefined;
-                const cleanNum = (processNumero || '').replace(/[^\d]/g, '');
-                const byNum =
-                  byId ||
-                  notifications.find(
-                    (n) =>
-                      (cleanNum && String(n.numero) === cleanNum) ||
-                      (processNumero &&
-                        (n.processo || '').toLowerCase() === processNumero.toLowerCase())
-                  );
-                if (byNum) {
-                  handleEdit(byNum);
-                } else {
-                  addToast(
-                    'info',
-                    'Processo não encontrado no exercício atual',
-                    'Altere o Ano de Exercício no cabeçalho para "Todos os Anos" se o processo for de outro exercício.'
-                  );
-                }
-              }}
-              onNotify={addToast}
-            />
-          </Suspense>
-        ) : (
-          <Suspense fallback={LazySectionFallback}>
-            <FiscalizacoesWorkspace
-              records={fiscalizacoes}
-              isLoading={isFiscalizacoesLoading}
-              selectedYear={fiscalizacaoYear}
-              onSelectYear={setFiscalizacaoYear}
-              onSaveRecord={async (rec, isEditing) => {
-                if (!canAccessDatabase || !effectiveUid) return;
-                try {
-                  await saveFiscalizacaoToFirestore(effectiveUid, rec, isEditing);
-                  addToast(
-                    'success',
-                    isEditing ? 'Notificação atualizada!' : 'Notificação cadastrada!',
-                    `Registro #${String(rec.codigo).padStart(4, '0')} (${rec.edificacao}) salvo no Firestore.`
-                  );
-                } catch (err) {
-                  setFatalError(err instanceof Error ? err : new Error(String(err)));
-                }
-              }}
-              onDeleteRecord={async (recId) => {
-                if (!canAccessDatabase || !effectiveUid) return;
-                try {
-                  await deleteFiscalizacaoFromFirestore(effectiveUid, recId);
-                } catch (err) {
-                  setFatalError(err instanceof Error ? err : new Error(String(err)));
-                }
-              }}
-              onBatchImport={async (items, replaceExisting, onProgress) => {
-                if (!canAccessDatabase || !effectiveUid) return 0;
-                try {
-                  const existingIds = new Set(fiscalizacoes.map((f) => f.id));
-                  return await batchImportFiscalizacoesToFirestore(
-                    effectiveUid,
-                    items,
-                    replaceExisting,
-                    existingIds,
-                    onProgress
-                  );
-                } catch (err) {
-                  setFatalError(err instanceof Error ? err : new Error(String(err)));
-                  return 0;
-                }
-              }}
-              onClearAll={async () => {
-                if (!canAccessDatabase || !effectiveUid) return 0;
-                try {
-                  return await clearAllFiscalizacoesInFirestore(effectiveUid);
-                } catch (err) {
-                  setFatalError(err instanceof Error ? err : new Error(String(err)));
-                  return 0;
-                }
-              }}
-              onNotify={addToast}
-            />
-          </Suspense>
-        )}
+        ) : null}
       </main>
 
       {/* Institutional Footer */}
