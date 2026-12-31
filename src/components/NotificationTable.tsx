@@ -5,6 +5,7 @@ import { calcularPrazoProcesso } from '../utils/helpers';
 import { buildProcessLinkIndex } from '../utils/processLinks';
 import { buildRequesterGroups, RequesterGroup } from '../utils/requesterGrouping';
 import { RequesterProfileModal } from './RequesterProfileModal';
+import { ProcessGroupingPanel } from './ProcessGroupingPanel';
 import {
   AlertTriangle,
   Archive,
@@ -21,6 +22,7 @@ import {
   Minimize2,
   PlusCircle,
   Search,
+  Tags,
   UploadCloud,
   X,
 } from 'lucide-react';
@@ -46,6 +48,8 @@ interface NotificationTableProps {
   selectedLocalizacao?: string;
   hydratingIds?: Set<string>;
   onHydrateNotification?: (notification: BuildingNotification) => void;
+  isLoadingClassifications?: boolean;
+  onApplyTipoClassificacaoFilters?: (patch: { tipoProcesso?: string; classificacao?: string }) => void;
 }
 
 const normalizeLocalizacao = (loc?: string) =>
@@ -153,9 +157,12 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
   selectedLocalizacao,
   hydratingIds,
   onHydrateNotification,
+  isLoadingClassifications = false,
+  onApplyTipoClassificacaoFilters,
 }) => {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [isActiveExpanded, setIsActiveExpanded] = useState(true);
+  const [isGroupingExpanded, setIsGroupingExpanded] = useState(false);
   const [isProntoExpanded, setIsProntoExpanded] = useState(false);
   const [isArchiveExpanded, setIsArchiveExpanded] = useState(false);
   const [isRequesterExpanded, setIsRequesterExpanded] = useState(false);
@@ -448,6 +455,58 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
     }
   };
 
+  const renderGroupedRowsTable = useCallback(
+    (items: BuildingNotification[]) => (
+      <table className="w-full text-left border-collapse">
+        <NotificationTableHead />
+        <tbody className="divide-y divide-slate-100">
+          {items.map((notif) => (
+            <NotificationRow
+              key={notif.id}
+              notification={notif}
+              isExpanded={expandedIds.has(notif.id)}
+              onToggleExpand={handleToggleExpand}
+              onEdit={onEdit}
+              onDelete={onDelete}
+              onAddQuickNote={onAddQuickNote}
+              onPrintSingle={onPrintSingle}
+              onUpdateLocalizacao={onUpdateLocalizacao}
+              onUpdateNotification={onUpdateNotification}
+              linkInfo={linkIndex.get(notif.id)}
+              onNavigateToProcess={handleNavigateToProcess}
+              isHighlighted={highlightedId === notif.id}
+              isHydrating={hydratingIds?.has(notif.id)}
+            />
+          ))}
+        </tbody>
+      </table>
+    ),
+    [
+      expandedIds,
+      handleToggleExpand,
+      onEdit,
+      onDelete,
+      onAddQuickNote,
+      onPrintSingle,
+      onUpdateLocalizacao,
+      onUpdateNotification,
+      linkIndex,
+      handleNavigateToProcess,
+      highlightedId,
+      hydratingIds,
+    ]
+  );
+
+  const handleOpenGroupingShortcut = () => {
+    setIsGroupingExpanded(true);
+    window.setTimeout(() => {
+      const el = document.getElementById('process-grouping-panel');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 60);
+  };
+
   return (
     <div className="space-y-4">
       {/* Expandable Dashboard 1: Processos em Tramitação (Foco em Prazo) */}
@@ -541,23 +600,34 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
                     Exibindo <strong className="text-slate-800 tabular-nums">{activeNotifications.length}</strong> processo(s) em tramitação em <strong className="text-slate-700">ordem numérica</strong>
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleToggleSectionExpandAll(activeNotifications)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  {allActiveExpanded ? (
-                    <>
-                      <Minimize2 className="w-3.5 h-3.5 text-slate-500" />
-                      <span>Recolher Todos</span>
-                    </>
-                  ) : (
-                    <>
-                      <Maximize2 className="w-3.5 h-3.5 text-slate-500" />
-                      <span>Expandir Todos</span>
-                    </>
-                  )}
-                </button>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={handleOpenGroupingShortcut}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    title="Abrir visualização agrupada por Tipo e Classificação COSCIP (cumulado e não cumulado)"
+                  >
+                    <Tags className="w-3.5 h-3.5 text-teal-700" />
+                    <span>Agrupar por Tipo / COSCIP</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSectionExpandAll(activeNotifications)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {allActiveExpanded ? (
+                      <>
+                        <Minimize2 className="w-3.5 h-3.5 text-slate-500" />
+                        <span>Recolher Todos</span>
+                      </>
+                    ) : (
+                      <>
+                        <Maximize2 className="w-3.5 h-3.5 text-slate-500" />
+                        <span>Expandir Todos</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
             )}
 
@@ -678,6 +748,17 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
           </div>
         )}
       </section>
+
+      {/* Expandable Dashboard 1.5: Agrupamento por Tipo & Classificação COSCIP (Não Cumulado e Cumulado) */}
+      <ProcessGroupingPanel
+        records={notifications}
+        activeRecords={activeNotifications}
+        renderRowsTable={renderGroupedRowsTable}
+        isLoadingClassifications={isLoadingClassifications}
+        onApplyFilters={onApplyTipoClassificacaoFilters}
+        isExpanded={isGroupingExpanded}
+        onToggleExpanded={() => setIsGroupingExpanded((prev) => !prev)}
+      />
 
       {/* Expandable Dashboard 2: Localização "Pronto" (starts minimized, ordered by numero + ano) */}
       <section

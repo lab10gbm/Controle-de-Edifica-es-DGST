@@ -14,6 +14,7 @@ import {
   ChevronUp,
   FileText,
   Download,
+  Upload,
   Loader2 as Loader2Icon,
   Database,
 } from 'lucide-react';
@@ -42,6 +43,7 @@ interface HeaderProps {
   isExportingBackup?: boolean;
   annualKPIs?: ResumoAnualKPI[];
   onOpenMigrationModal?: () => void;
+  onOpenSupabaseModal?: () => void;
 }
 
 function normalizeLocHeader(loc?: string): string {
@@ -113,6 +115,7 @@ export const Header: React.FC<HeaderProps> = ({
   isExportingBackup = false,
   annualKPIs,
   onOpenMigrationModal,
+  onOpenSupabaseModal,
 }) => {
   const [todayLabel, setTodayLabel] = useState(() => getTodayFormattedExtenso());
   const [showAllYears, setShowAllYears] = useState(false);
@@ -269,10 +272,10 @@ export const Header: React.FC<HeaderProps> = ({
 
           <span
             className="flex items-center gap-1.5 text-emerald-300 bg-emerald-950/60 border border-emerald-800/70 px-2 py-0.5 rounded"
-            title="Sincronização ativa com Firebase Firestore + Cache Local"
+            title="Sincronização ativa com Supabase PostgreSQL (Realtime + Cache entre abas)"
           >
             <Cloud className="w-3.5 h-3.5" />
-            <span>{isSyncing ? 'Sincronizando...' : 'Firestore Ativo'}</span>
+            <span>{isSyncing ? 'Sincronizando...' : 'Supabase Ativo'}</span>
           </span>
 
           <span className="flex items-center gap-1.5 font-mono text-slate-300">
@@ -322,6 +325,18 @@ export const Header: React.FC<HeaderProps> = ({
                 <Download className="w-3.5 h-3.5" />
               )}
               <span>{isExportingBackup ? 'Exportando...' : 'Exportar Backup'}</span>
+            </button>
+          )}
+
+          {onOpenSupabaseModal && (
+            <button
+              type="button"
+              onClick={onOpenSupabaseModal}
+              title="Selecionar backup JSON e importar para o Supabase (PostgreSQL)"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 bg-indigo-700 hover:bg-indigo-600 text-white border-indigo-500"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Importar p/ Supabase</span>
             </button>
           )}
 

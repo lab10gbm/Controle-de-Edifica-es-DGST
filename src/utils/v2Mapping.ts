@@ -341,6 +341,8 @@ export function extractDgstResumoFromDossier(
   };
   assign('daem', 60);
   assign('daemRetificado', 60);
+  assign('finalidade', 240);
+  assign('receita', 400);
   assign('analistaCompleto', 160);
   assign('vistoriador', 160);
   assign('tipoDocumentoGerado', 160);

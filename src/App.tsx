@@ -16,13 +16,22 @@ import {
   getRecordYearAndNumber,
   parseProcessLinkRef,
 } from './utils/processLinks';
+import {
+  buildAvailableClassificationOptions,
+  matchesClassificationFilter,
+  matchesTipoProcessoFilter,
+  resolveProcessClassification,
+} from './utils/processGrouping';
 import { auth, firebaseConfig, isAuthorizedUser, signOutFirebase } from './firebase';
 import {
+  buildFullBackupPayloadFromSupabase,
   batchImportNotificationsToFirestore,
   clearYearNotificationsInFirestore,
   DEFAULT_OPERATOR_UID,
   deleteNotificationFromFirestore,
+  DossierClassificationMeta,
   ensureUserProfile,
+  fetchDossierClassificationsForIds,
   fetchNotificationsForYearOnce,
   fetchYearBucketsOnce,
   FirestoreDiagnosticReport,
@@ -37,8 +46,7 @@ import {
   syncDgstCorrelationToFirestore,
   updateHistoricoAndDetailsInFirestore,
   WORKSPACE_ID,
-} from './services/firestoreNotifications';
-import { buildFullBackupPayloadV1AndV2 } from './services/migrationV2';
+} from './services/supabaseNotifications';
 import {
   ShieldCheck,
   Trash2,
@@ -84,17 +92,15 @@ import {
   deleteFiscalizacaoFromFirestore,
   saveFiscalizacaoToFirestore,
   subscribeToFiscalizacoes,
-} from './services/firestoreFiscalizacoes';
+} from './services/supabaseFiscalizacoes';
 import {
   deleteTextTemplateFromFirestore,
   saveTextTemplateToFirestore,
   subscribeToTextTemplates,
-} from './services/firestoreTextTemplates';
-import {
   deleteFunesbomTemplateFromFirestore,
   saveFunesbomTemplateToFirestore,
   subscribeToFunesbomTemplates,
-} from './services/firestoreFunesbomTemplates';
+} from './services/supabaseModelos';
 import {
   archiveCompletedMinutas,
   checkIsDiretorAnalise,
@@ -103,15 +109,13 @@ import {
   subscribeToMinutasAndamento,
   updateMinutaDiretriz,
   updateMinutaExecucaoEquipe,
-} from './services/firestoreMinutas';
-import {
   archiveCompletedMinutasVistoria,
   createMinutaVistoria,
   deleteMinutaVistoria,
   subscribeToMinutasVistoria,
   updateMinutaVistoriaDiretriz,
   updateMinutaVistoriaExecucaoEquipe,
-} from './services/firestoreMinutasVistoria';
+} from './services/supabaseMinutas';
 
 const PrintReportModal = lazy(() =>
   import('./components/PrintReportModal').then((m) => ({ default: m.PrintReportModal }))
@@ -228,6 +232,7 @@ export default function App() {
   const [annualKPIs, setAnnualKPIs] = useState<ResumoAnualKPI[]>([]);
   const [dualReadVersion, setDualReadVersion] = useState<number>(0);
   const [isMigrationModalOpen, setIsMigrationModalOpen] = useState<boolean>(false);
+  const [migrationModalTab, setMigrationModalTab] = useState<'firestore' | 'supabase'>('firestore');
   const [hydratingIds, setHydratingIds] = useState<Set<string>>(() => new Set());
   const hydratedByIdRef = useRef<Map<string, BuildingNotification>>(new Map());
   const hydratingPromisesRef = useRef<Map<string, Promise<BuildingNotification>>>(new Map());
@@ -504,20 +509,38 @@ export default function App() {
       }
     };
 
-    try {
-      targetYears.forEach((yr) => {
+    let activeCount = 0;
+    const queue = [...targetYears];
+    const CONCURRENCY = targetYears.length > 1 ? 2 : 1;
+
+    const startNext = () => {
+      while (!cancelled && activeCount < CONCURRENCY && queue.length > 0) {
+        const yr = queue.shift()!;
+        activeCount += 1;
+        let settled = false;
+        const markSettled = () => {
+          if (settled) return;
+          settled = true;
+          activeCount = Math.max(0, activeCount - 1);
+          startNext();
+        };
+
         const unsub = subscribeToNotificationsForYear(
           effectiveUid,
           yr,
           (items) => {
             recordsByYear.set(yr, applyHydrationCache(items));
             flushMerged(true);
+            markSettled();
           },
           (err) => {
+            markSettled();
             if (cancelled) return;
             setIsSyncing(false);
             setHasInitialNotificationsLoaded(true);
-            setFatalError(err);
+            setSyncFallbackNote(
+              `Falha temporária ao carregar o exercício ${yr} no Supabase: ${err.message}`
+            );
           },
           ({ fromCache }) => {
             if (!fromCache) {
@@ -526,63 +549,25 @@ export default function App() {
           }
         );
         unsubs.push(unsub);
-      });
+      }
+    };
 
+    try {
       if (targetYears.length === 0) {
         setNotifications([]);
         setIsSyncing(false);
         setHasInitialNotificationsLoaded(true);
+      } else {
+        startNext();
       }
     } catch (err) {
       setIsSyncing(false);
       setHasInitialNotificationsLoaded(true);
-      setFatalError(err instanceof Error ? err : new Error(String(err)));
+      setSyncFallbackNote(err instanceof Error ? err.message : String(err));
     }
-
-    // Se o stream onSnapshot demorar ou ficar preso em cache local vazio, força leitura direta do servidor uma única vez
-    const fallbackTimer = window.setTimeout(async () => {
-      if (cancelled) return;
-      const pendingYears = targetYears.filter((yr) => !serverConfirmedYears.has(yr));
-      if (pendingYears.length === 0) {
-        setIsSyncing(false);
-        return;
-      }
-
-      try {
-        const discoveredYears = await fetchYearBucketsOnce(effectiveUid, true).catch(() => []);
-        if (!cancelled && discoveredYears.length > 0) {
-          setRemoteYears((prev) =>
-            JSON.stringify(prev) === JSON.stringify(discoveredYears) ? prev : discoveredYears
-          );
-        }
-
-        const results = await Promise.all(
-          pendingYears.map(async (yr) => ({
-            yr,
-            items: await fetchNotificationsForYearOnce(effectiveUid, yr, true),
-          }))
-        );
-        if (cancelled) return;
-        for (const { yr, items } of results) {
-          if (!serverConfirmedYears.has(yr)) {
-            recordsByYear.set(yr, items);
-          }
-        }
-        flushMerged(true);
-      } catch (err) {
-        if (cancelled) return;
-        setIsSyncing(false);
-        setSyncFallbackNote(
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível concluir a leitura direta do servidor.'
-        );
-      }
-    }, 1800);
 
     return () => {
       cancelled = true;
-      window.clearTimeout(fallbackTimer);
       unsubs.forEach((u) => u());
     };
   }, [canAccessDatabase, effectiveUid, selectedYear, remoteYears, currentYear, dualReadVersion, applyHydrationCache]);
@@ -618,14 +603,20 @@ export default function App() {
           .filter((y) => /^\d{4}$/.test(y) && (forceRefresh || y !== selectedYear))
           .sort();
 
-        const results = await Promise.all(
-          yearsToFetch.map(async (yr) => ({
-            yr,
-            items: await fetchNotificationsForYearOnce(effectiveUid, yr, forceRefresh).catch(
-              () => [] as BuildingNotification[]
-            ),
-          }))
-        );
+        const results: Array<{ yr: string; items: BuildingNotification[] }> = [];
+        const COMPARE_CONCURRENCY = 2;
+        for (let i = 0; i < yearsToFetch.length; i += COMPARE_CONCURRENCY) {
+          const wave = yearsToFetch.slice(i, i + COMPARE_CONCURRENCY);
+          const waveResults = await Promise.all(
+            wave.map(async (yr) => ({
+              yr,
+              items: await fetchNotificationsForYearOnce(effectiveUid, yr, forceRefresh).catch(
+                () => [] as BuildingNotification[]
+              ),
+            }))
+          );
+          results.push(...waveResults);
+        }
 
         setExtraYearsCache((prev) => {
           const next = forceRefresh ? {} : { ...prev };
@@ -900,6 +891,8 @@ export default function App() {
     obm: '',
     status: '',
     localizacao: '',
+    tipoProcesso: '',
+    classificacao: '',
     vencimento: 'todos',
     ordenacaoCampo: 'numero',
     ordenacaoDirecao: 'asc',
@@ -908,6 +901,11 @@ export default function App() {
   };
 
   const [filters, setFilters] = useState<FilterState>(defaultFilters);
+  const [dossierClassifications, setDossierClassifications] = useState<
+    Map<string, DossierClassificationMeta>
+  >(() => new Map());
+  const [isLoadingClassifications, setIsLoadingClassifications] = useState(false);
+  const queriedDossierIdsRef = useRef<Set<string>>(new Set());
 
   // Active Workspace View ('listagem' | 'modelos' | 'minuta')
   const [activeView, setActiveView] = useState<'listagem' | 'modelos' | 'minuta'>('listagem');
@@ -1149,10 +1147,98 @@ export default function App() {
     return maxNum + 1;
   }, [notifications]);
 
+  // Enriquecimento leve de finalidade/receita vindas de processo_dossie_dgst sem hidratar histórico nem pareceres
+  useEffect(() => {
+    if (!canAccessDatabase) return;
+    const pool = globalSearchResults !== null ? [...notifications, ...globalSearchResults] : notifications;
+    const missingIds: string[] = [];
+    for (const item of pool) {
+      if (!item.id) continue;
+      if (queriedDossierIdsRef.current.has(item.id)) continue;
+      if (item.dadosDgst?.finalidade || item.dgstResumo?.finalidade) {
+        queriedDossierIdsRef.current.add(item.id);
+        continue;
+      }
+      if (item.temDossieDgst === false) {
+        queriedDossierIdsRef.current.add(item.id);
+        continue;
+      }
+      missingIds.push(item.id);
+    }
+
+    if (missingIds.length === 0) return;
+    for (const id of missingIds) queriedDossierIdsRef.current.add(id);
+
+    let cancelled = false;
+    setIsLoadingClassifications(true);
+    fetchDossierClassificationsForIds(missingIds)
+      .then((fetchedMap) => {
+        if (cancelled) return;
+        if (fetchedMap.size > 0) {
+          setDossierClassifications((prev) => {
+            const next = new Map(prev);
+            fetchedMap.forEach((value, key) => {
+              next.set(key, value);
+            });
+            return next;
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingClassifications(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [canAccessDatabase, notifications, globalSearchResults]);
+
+  const enrichWithClassifications = useCallback(
+    (items: BuildingNotification[]): BuildingNotification[] => {
+      if (dossierClassifications.size === 0) return items;
+      return items.map((item) => {
+        const meta = dossierClassifications.get(item.id);
+        if (!meta) return item;
+        const alreadyHasFinalidade = Boolean(item.dadosDgst?.finalidade || item.dgstResumo?.finalidade);
+        const alreadyHasReceita = Boolean(item.dadosDgst?.receita || item.dgstResumo?.receita);
+        if (alreadyHasFinalidade && alreadyHasReceita) return item;
+        return {
+          ...item,
+          dgstResumo: {
+            ...(item.dgstResumo || {}),
+            ...(meta.finalidade && !item.dgstResumo?.finalidade ? { finalidade: meta.finalidade } : {}),
+            ...(meta.receita && !item.dgstResumo?.receita ? { receita: meta.receita } : {}),
+            ...(meta.tipoDocumentoGerado && !item.dgstResumo?.tipoDocumentoGerado
+              ? { tipoDocumentoGerado: meta.tipoDocumentoGerado }
+              : {}),
+          },
+        };
+      });
+    },
+    [dossierClassifications]
+  );
+
+  const enrichedNotifications = useMemo(
+    () => enrichWithClassifications(notifications),
+    [enrichWithClassifications, notifications]
+  );
+
   // Filtered & Sorted notifications (usa resultados globais 2014–Hoje quando a busca global está ativa)
   const sourceNotificationsForList = useMemo(
-    () => (globalSearchResults !== null ? globalSearchResults : notifications),
-    [globalSearchResults, notifications]
+    () =>
+      globalSearchResults !== null
+        ? enrichWithClassifications(globalSearchResults)
+        : enrichedNotifications,
+    [globalSearchResults, enrichWithClassifications, enrichedNotifications]
+  );
+
+  const {
+    tipoOptions: availableTipoOptions,
+    classificacaoOptions: availableClassificacaoOptions,
+    vocabularySuggestions: classificacaoVocabularySuggestions,
+  } = useMemo(
+    () => buildAvailableClassificationOptions(sourceNotificationsForList),
+    [sourceNotificationsForList]
   );
 
   const filteredNotifications = useMemo(() => {
@@ -1222,6 +1308,12 @@ export default function App() {
             (item.dadosDgst?.daem || '').toLowerCase().includes(term) ||
             (item.dadosDgst?.daemRetificado || '').toLowerCase().includes(term);
 
+          const termFolded = term
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toUpperCase();
+          const matchClassification = resolveProcessClassification(item).searchText.includes(termFolded);
+
           if (
             !matchEdificacao &&
             !matchRequerente &&
@@ -1237,10 +1329,19 @@ export default function App() {
             !matchFiscal &&
             !matchCpfCnpj &&
             !matchReqDigits &&
-            !matchLinkedProc
+            !matchLinkedProc &&
+            !matchClassification
           ) {
             return false;
           }
+        }
+
+        if (filters.tipoProcesso && !matchesTipoProcessoFilter(item, filters.tipoProcesso)) {
+          return false;
+        }
+
+        if (filters.classificacao && !matchesClassificationFilter(item, filters.classificacao)) {
+          return false;
         }
 
         if (filters.obm && item.obm !== filters.obm && item.origem !== filters.obm) {
@@ -1478,6 +1579,19 @@ export default function App() {
     setGlobalSearchNotice(null);
     addToast('info', 'Filtros redefinidos', 'Visualizando todos os registros ativos em ordem numérica.');
   }, [addToast]);
+
+  const handleApplyTipoClassificacaoFilters = useCallback(
+    (patch: { tipoProcesso?: string; classificacao?: string }) => {
+      setFilters((prev) => ({
+        ...prev,
+        ...(patch.tipoProcesso !== undefined ? { tipoProcesso: patch.tipoProcesso } : {}),
+        ...(patch.classificacao !== undefined ? { classificacao: patch.classificacao } : {}),
+      }));
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      addToast('info', 'Filtro aplicado', 'Listagem principal atualizada com o agrupamento selecionado.');
+    },
+    [addToast]
+  );
 
   const handleOpenNewRecordModal = useCallback(() => {
     setEditingRecord(null);
@@ -2740,11 +2854,11 @@ export default function App() {
     if (isExportingBackup || !canAccessDatabase || !effectiveUid) return;
     setIsExportingBackup(true);
     try {
-      const backup = await buildFullBackupPayloadV1AndV2({
+      const backup = await buildFullBackupPayloadFromSupabase({
         uid: effectiveUid,
         email: user?.email || sessionDisplayLabel || '',
         projectId: firebaseConfig.projectId,
-        databaseId: firebaseConfig.firestoreDatabaseId,
+        databaseId: 'supabase-postgresql',
       });
 
       const json = JSON.stringify(backup, null, 2);
@@ -2759,14 +2873,10 @@ export default function App() {
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
 
-      const v1Total = Object.values(backup.processosV1LegadoPorAno).reduce(
-        (acc, list) => acc + list.length,
-        0
-      );
       addToast(
         'success',
-        'Backup completo V2 + Legado exportado',
-        `${backup.processosV2.length} processos V2 · ${v1Total} processos V1 · ${backup.fiscalizacoes.length} fiscalizações · ${backup.modelosV2.length} modelos V2 · ${backup.minutasV2.length} minutas V2`
+        'Backup completo exportado (Supabase)',
+        `${backup.processosV2.length} processos · ${backup.fiscalizacoes.length} fiscalizações · ${backup.modelosV2.length} modelos · ${backup.minutasV2.length} minutas`
       );
     } catch (err: any) {
       addToast('warning', 'Erro ao exportar', err?.message ?? 'Falha desconhecida.');
@@ -2862,7 +2972,14 @@ export default function App() {
           onExportBackup={handleExportBackup}
           isExportingBackup={isExportingBackup}
           annualKPIs={annualKPIs}
-          onOpenMigrationModal={() => setIsMigrationModalOpen(true)}
+          onOpenMigrationModal={() => {
+            setMigrationModalTab('firestore');
+            setIsMigrationModalOpen(true);
+          }}
+          onOpenSupabaseModal={() => {
+            setMigrationModalTab('supabase');
+            setIsMigrationModalOpen(true);
+          }}
         />
       </div>
 
@@ -3296,6 +3413,9 @@ export default function App() {
               onExportCSV={handleExportCSV}
               totalFilteredCount={filteredNotifications.length}
               locationOptions={availableLocations}
+              tipoOptions={availableTipoOptions}
+              classificacaoOptions={availableClassificacaoOptions}
+              isLoadingClassifications={isLoadingClassifications}
               onGlobalSearch={handleGlobalSearch}
               isGlobalSearching={isGlobalSearching}
               globalSearchActive={globalSearchResults !== null}
@@ -3306,7 +3426,7 @@ export default function App() {
             {/* Data Table with Expandable Rows */}
             <NotificationTable
               notifications={filteredNotifications}
-              allNotifications={notifications}
+              allNotifications={enrichedNotifications}
               allYearsNotifications={allYearsNotifications}
               isLoadingAllYears={isLoadingAllYears}
               hasLoadedAllYears={hasLoadedAllYears}
@@ -3326,6 +3446,8 @@ export default function App() {
               onHydrateNotification={(rec) => {
                 void ensureHydrated(rec);
               }}
+              isLoadingClassifications={isLoadingClassifications}
+              onApplyTipoClassificacaoFilters={handleApplyTipoClassificacaoFilters}
                 />
               </>
             ) : listagemSubTab === 'relatorios' ? (
@@ -3913,6 +4035,7 @@ export default function App() {
           onSave={handleSaveRecord}
           editingRecord={editingRecord}
           nextNumber={nextNumber}
+          vocabularySuggestions={classificacaoVocabularySuggestions}
         />
       )}
 
@@ -4140,6 +4263,7 @@ export default function App() {
             isExportingBackup={isExportingBackup}
             onDualReadToggled={() => setDualReadVersion((v) => v + 1)}
             onNotify={addToast}
+            initialTab={migrationModalTab}
           />
         </Suspense>
       )}

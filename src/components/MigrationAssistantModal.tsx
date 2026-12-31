@@ -28,6 +28,7 @@ import {
   isDualReadEnabled,
   setDualReadEnabled,
 } from '../utils/v2Mapping';
+import { SupabaseImportSection } from './SupabaseImportSection';
 
 interface MigrationAssistantModalProps {
   isOpen: boolean;
@@ -37,6 +38,7 @@ interface MigrationAssistantModalProps {
   isExportingBackup: boolean;
   onDualReadToggled: () => void;
   onNotify: (type: 'success' | 'info' | 'warning', title: string, message?: string) => void;
+  initialTab?: 'firestore' | 'supabase';
 }
 
 export const MigrationAssistantModal: React.FC<MigrationAssistantModalProps> = ({
@@ -47,7 +49,9 @@ export const MigrationAssistantModal: React.FC<MigrationAssistantModalProps> = (
   isExportingBackup,
   onDualReadToggled,
   onNotify,
+  initialTab = 'firestore',
 }) => {
+  const [activeTab, setActiveTab] = useState<'firestore' | 'supabase'>(initialTab);
   const [inventory, setInventory] = useState<MigrationInventoryReport | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -55,6 +59,7 @@ export const MigrationAssistantModal: React.FC<MigrationAssistantModalProps> = (
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(() => getLastBackupTimestamp());
 
   const [isRunningTask, setIsRunningTask] = useState(false);
+  const [isSupabaseImporting, setIsSupabaseImporting] = useState(false);
   const [progress, setProgress] = useState<MigrationProgressEvent | null>(null);
   const [isPurgeConfirmOpen, setIsPurgeConfirmOpen] = useState(false);
 
@@ -77,10 +82,15 @@ export const MigrationAssistantModal: React.FC<MigrationAssistantModalProps> = (
       setIsPurgeConfirmOpen(false);
       return;
     }
+    setActiveTab(initialTab);
     setDualRead(isDualReadEnabled());
     setLastBackupAt(getLastBackupTimestamp());
+  }, [isOpen, initialTab]);
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'firestore') return;
     void refreshInventory();
-  }, [isOpen, refreshInventory]);
+  }, [isOpen, activeTab, refreshInventory]);
 
   if (!isOpen) return null;
 
@@ -245,17 +255,21 @@ export const MigrationAssistantModal: React.FC<MigrationAssistantModalProps> = (
             </div>
             <div>
               <h2 id="migration-v2-title" className="text-base sm:text-lg font-bold">
-                Estruturação &amp; Migração Firestore V2 (2014–Hoje)
+                {activeTab === 'supabase'
+                  ? 'Importar Backup para Supabase (PostgreSQL)'
+                  : 'Estruturação & Migração Firestore V2 (2014–Hoje)'}
               </h2>
               <p className="text-xs text-slate-300">
-                Coleções unificadas, subcoleções sob demanda e economia de leituras com leitura dupla
+                {activeTab === 'supabase'
+                  ? 'Envie o arquivo JSON gerado por "Exportar Backup" mantendo o Firestore V2 ativo'
+                  : 'Coleções unificadas, subcoleções sob demanda e economia de leituras com leitura dupla'}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            disabled={isRunningTask}
+            disabled={isRunningTask || isSupabaseImporting}
             className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
             aria-label="Fechar assistente de banco V2"
           >
@@ -263,7 +277,44 @@ export const MigrationAssistantModal: React.FC<MigrationAssistantModalProps> = (
           </button>
         </div>
 
+        {/* Abas superiores: acesso direto sem precisar rolar */}
+        <div className="px-5 sm:px-6 pt-3 bg-slate-50 border-b border-slate-200 flex items-center gap-2 overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setActiveTab('supabase')}
+            disabled={isRunningTask}
+            className={`px-4 py-2 text-xs font-bold rounded-t-lg border border-b-0 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+              activeTab === 'supabase'
+                ? 'bg-white text-indigo-800 border-slate-200 -mb-px'
+                : 'bg-transparent text-slate-600 border-transparent hover:text-slate-900'
+            }`}
+          >
+            Importar Backup → Supabase (PostgreSQL)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('firestore')}
+            disabled={isSupabaseImporting}
+            className={`px-4 py-2 text-xs font-bold rounded-t-lg border border-b-0 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+              activeTab === 'firestore'
+                ? 'bg-white text-emerald-800 border-slate-200 -mb-px'
+                : 'bg-transparent text-slate-600 border-transparent hover:text-slate-900'
+            }`}
+          >
+            Firestore V2 (Ativo)
+          </button>
+        </div>
+
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5 text-xs sm:text-sm text-slate-700">
+          {activeTab === 'supabase' ? (
+            <SupabaseImportSection
+              isOpen={isOpen && activeTab === 'supabase'}
+              disabled={isRunningTask}
+              onBusyChange={setIsSupabaseImporting}
+              onNotify={onNotify}
+            />
+          ) : (
+            <>
           {/* Progress banner */}
           {progress && (
             <div className="bg-blue-50 border border-blue-200 rounded-xl p-3.5 space-y-2">
@@ -616,13 +667,15 @@ export const MigrationAssistantModal: React.FC<MigrationAssistantModalProps> = (
               </div>
             )}
           </section>
+            </>
+          )}
         </div>
 
         <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end">
           <button
             type="button"
             onClick={onClose}
-            disabled={isRunningTask}
+            disabled={isRunningTask || isSupabaseImporting}
             className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
           >
             Fechar

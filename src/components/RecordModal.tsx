@@ -8,6 +8,7 @@ import {
 import { OBM_LIST, STATUS_LIST, DETALHE_STATUS_LIST, LOCALIZACAO_LIST, TIPOS_PROCESSO_LIST } from '../data/initialData';
 import { getTodayISO, getDiasPrazoPorTipo, adicionarDiasAData, formatDateBR, formatCpfCnpj, PRAZOS_POR_TIPO, parseProcessoE27, extractProcessoNumero, CODIGOS_PROCESSO_LIST, getCodigoPorTipo, getTipoPorCodigo, getDescricaoCodigoSST, deriveListaBilhetes, buildDetalhesSSTWithBilhetes, calcularPrazoProcesso, calcularDiasDecorridosBilhete, LIMITE_MAX_BILHETES_PROCESSO, normalizeToISODate, diffDaysISO, SubStatusAnalise, isEmAnaliseStatus, inferSubStatusFromBilhetes, resolveProcessStatusDisplay } from '../utils/helpers';
 import { cleanProcessLinkValue } from '../utils/processLinks';
+import { COSCIP_DIVISION_SUGGESTIONS } from '../utils/processGrouping';
 import { 
   X, 
   Save, 
@@ -34,6 +35,7 @@ interface RecordModalProps {
   onSave: (record: BuildingNotification, isEditing: boolean) => void;
   editingRecord: BuildingNotification | null;
   nextNumber: number;
+  vocabularySuggestions?: string[];
 }
 
 interface RecordModalInitialState {
@@ -49,6 +51,7 @@ interface RecordModalInitialState {
   requerente: string;
   requerenteCpfCnpj: string;
   tipoProcesso: string;
+  classificacaoSolicitacao: string;
   origem: string;
   localizacao: string;
   docGerado: string;
@@ -142,6 +145,7 @@ function buildInitialModalState(
       requerente: '',
       requerenteCpfCnpj: '',
       tipoProcesso: 'CERTIFICADO DE APROVAÇÃO',
+      classificacaoSolicitacao: '',
       origem: '10º GBM - ANGRA DOS REIS',
       localizacao: 'PROTOCOLO',
       docGerado: '',
@@ -276,6 +280,7 @@ function buildInitialModalState(
     requerente: reqNomeEdit,
     requerenteCpfCnpj: reqDocEdit,
     tipoProcesso: tipo,
+    classificacaoSolicitacao: editingRecord.detalhesSST?.classificacaoSolicitacao || '',
     origem: editingRecord.origem || editingRecord.obm || '10º GBM - ANGRA DOS REIS',
     localizacao: normalizedLoc,
     docGerado: editDocGerado,
@@ -323,6 +328,7 @@ export const RecordModal: React.FC<RecordModalProps> = ({
   onSave,
   editingRecord,
   nextNumber,
+  vocabularySuggestions = [],
 }) => {
   const isEditing = Boolean(editingRecord);
   const initialStateRef = useRef<RecordModalInitialState | null>(null);
@@ -352,6 +358,7 @@ export const RecordModal: React.FC<RecordModalProps> = ({
   const [requerente, setRequerente] = useState(init.requerente);
   const [requerenteCpfCnpj, setRequerenteCpfCnpj] = useState(init.requerenteCpfCnpj);
   const [tipoProcesso, setTipoProcesso] = useState<string>(init.tipoProcesso);
+  const [classificacaoSolicitacao, setClassificacaoSolicitacao] = useState<string>(init.classificacaoSolicitacao);
   const [origem, setOrigem] = useState(init.origem);
   const [localizacao, setLocalizacao] = useState(init.localizacao);
   const [docGerado, setDocGerado] = useState(init.docGerado);
@@ -639,6 +646,7 @@ export const RecordModal: React.FC<RecordModalProps> = ({
       setRequerenteCpfCnpj(reqDocEdit);
       const tipo = editingRecord.tipoProcesso || editingRecord.tipoDocumento || 'CERTIFICADO DE APROVAÇÃO';
       setTipoProcesso(tipo);
+      setClassificacaoSolicitacao(editingRecord.detalhesSST?.classificacaoSolicitacao || '');
       setOrigem(editingRecord.origem || editingRecord.obm || '10º GBM - ANGRA DOS REIS');
       const rawLoc = (editingRecord.detalhesSST?.localizacao || '').trim();
       const normLoc = rawLoc.toUpperCase().replace(/\s+/g, ' ');
@@ -760,6 +768,7 @@ export const RecordModal: React.FC<RecordModalProps> = ({
       setRequerente('');
       setRequerenteCpfCnpj('');
       setTipoProcesso('CERTIFICADO DE APROVAÇÃO');
+      setClassificacaoSolicitacao('');
       setOrigem('10º GBM - ANGRA DOS REIS');
       setLocalizacao('PROTOCOLO');
       setDocGerado('');
@@ -1126,6 +1135,7 @@ export const RecordModal: React.FC<RecordModalProps> = ({
         processoAntigo: cleanProcessLinkValue(processoAntigo),
         numDocAntigo: cleanProcessLinkValue(numDocAntigo).toUpperCase(),
         processoSeguinte: cleanProcessLinkValue(processoSeguinte),
+        classificacaoSolicitacao: classificacaoSolicitacao.trim() || undefined,
       },
       listaBilhetesExibicao,
       outrosBilhetes.trim()
@@ -1602,6 +1612,55 @@ export const RecordModal: React.FC<RecordModalProps> = ({
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div className="sm:col-span-12">
+                <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Classificação da Solicitação (COSCIP — ex: F-7 Parque de Diversão, F-11, G-3, A-1 a A-5)
+                  </label>
+                  {(() => {
+                    const dgstHint = (
+                      editingRecord?.dadosDgst?.finalidade ||
+                      editingRecord?.dgstResumo?.finalidade ||
+                      ''
+                    ).trim();
+                    if (!dgstHint) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setClassificacaoSolicitacao(dgstHint)}
+                        className="text-[11px] font-medium text-teal-700 hover:underline cursor-pointer"
+                        title="Copiar a finalidade vinda do dossiê DGST para este campo"
+                      >
+                        Usar do DGST: &quot;{dgstHint.slice(0, 42)}{dgstHint.length > 42 ? '…' : ''}&quot;
+                      </button>
+                    );
+                  })()}
+                </div>
+                <input
+                  type="text"
+                  list="coscip-classificacao-options"
+                  value={classificacaoSolicitacao}
+                  onChange={(e) => setClassificacaoSolicitacao(e.target.value)}
+                  placeholder={
+                    editingRecord?.dadosDgst?.finalidade ||
+                    editingRecord?.dgstResumo?.finalidade ||
+                    'Ex: F-7 - Parque de diversão / evento temporário, F-11 - Boate, G-3 - Posto de combustível, A-2 - Habitação multifamiliar...'
+                  }
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600 text-slate-800"
+                />
+                <datalist id="coscip-classificacao-options">
+                  {(vocabularySuggestions.length > 0
+                    ? vocabularySuggestions
+                    : COSCIP_DIVISION_SUGGESTIONS.map((s) => `${s.code} - ${s.desc}`)
+                  ).map((suggestion) => (
+                    <option key={suggestion} value={suggestion} />
+                  ))}
+                </datalist>
+                <p className="text-[10.5px] text-slate-500 mt-1">
+                  Opcional. Se deixado em branco, o sistema usa automaticamente a finalidade do dossiê DGST quando disponível.
+                </p>
               </div>
             </div>
           </div>

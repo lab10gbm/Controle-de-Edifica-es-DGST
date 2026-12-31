@@ -1,11 +1,10 @@
 import React from 'react';
-import { AlertTriangle, RotateCw, ExternalLink } from 'lucide-react';
-import { firebaseConfig } from '../firebase';
+import { AlertTriangle, RotateCw } from 'lucide-react';
 
 interface ErrorBoundaryState {
   hasError: boolean;
   errorMessage: string;
-  isQuotaError: boolean;
+  isTimeoutError: boolean;
   isPermissionError: boolean;
 }
 
@@ -18,24 +17,26 @@ export class ErrorBoundary extends React.Component<
     this.state = {
       hasError: false,
       errorMessage: '',
-      isQuotaError: false,
+      isTimeoutError: false,
       isPermissionError: false,
     };
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     const msg = error?.message || String(error);
-    const isQuota =
-      msg.includes('Quota exceeded') ||
-      msg.includes('Free daily read units') ||
-      msg.includes('resource-exhausted');
+    const lower = msg.toLowerCase();
+    const isTimeout =
+      lower.includes('statement timeout') ||
+      lower.includes('canceling statement') ||
+      lower.includes('timed out');
     const isPermission =
-      msg.includes('Missing or insufficient permissions') ||
-      msg.includes('permission-denied');
+      lower.includes('missing or insufficient permissions') ||
+      lower.includes('permission-denied') ||
+      lower.includes('row-level security');
     return {
       hasError: true,
       errorMessage: msg,
-      isQuotaError: isQuota,
+      isTimeoutError: isTimeout,
       isPermissionError: isPermission,
     };
   }
@@ -49,8 +50,6 @@ export class ErrorBoundary extends React.Component<
       return this.props.children;
     }
 
-    const upgradeUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
-
     return (
       <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
         <div className="max-w-lg w-full bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden">
@@ -58,11 +57,11 @@ export class ErrorBoundary extends React.Component<
             <AlertTriangle className="w-6 h-6 shrink-0" />
             <div>
               <h2 className="text-base font-bold">
-                {this.state.isQuotaError
-                  ? 'Limite Diário Gratuito do Firestore Atingido'
+                {this.state.isTimeoutError
+                  ? 'Tempo Esgotado ao Consultar o Supabase'
                   : this.state.isPermissionError
-                    ? 'Erro de Permissão no Banco de Dados'
-                    : 'Erro na Comunicação com o Firestore'}
+                    ? 'Erro de Permissão no Supabase'
+                    : 'Erro na Comunicação com o Supabase'}
               </h2>
               <p className="text-xs text-rose-100">
                 CBMERJ · SST - 10º GBM (Angra dos Reis)
@@ -71,32 +70,19 @@ export class ErrorBoundary extends React.Component<
           </div>
 
           <div className="p-6 space-y-4 text-sm text-slate-700">
-            {this.state.isQuotaError ? (
-              <div className="space-y-2">
-                <p>
-                  A cota gratuita diária do plano Spark do Firestore foi atingida. A cota é
-                  reiniciada automaticamente no dia seguinte.
-                </p>
-                <a
-                  href={upgradeUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 hover:underline"
-                >
-                  <span>Verificar painel do Firestore no Firebase Console</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              </div>
+            {this.state.isTimeoutError ? (
+              <p>
+                A consulta ao banco PostgreSQL (Supabase) demorou mais que o limite permitido no
+                momento. Clique em recarregar para tentar novamente.
+              </p>
             ) : this.state.isPermissionError ? (
               <p>
-                Sua conta autenticada não possui permissão para esta operação ou as regras de
-                segurança bloquearam uma consulta inválida. Verifique se está conectado com a
-                conta verificada correta.
+                As políticas de segurança (RLS) do Supabase bloquearam esta operação. Verifique as
+                regras de acesso configuradas no projeto.
               </p>
             ) : (
               <p>
-                Ocorreu uma falha inesperada ao sincronizar os dados com o banco de dados em
-                nuvem.
+                Ocorreu uma falha inesperada ao sincronizar os dados com o Supabase (PostgreSQL).
               </p>
             )}
 

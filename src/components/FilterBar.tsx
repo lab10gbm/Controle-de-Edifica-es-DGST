@@ -20,9 +20,12 @@ import {
   Globe,
   Loader2,
   X,
+  Layers,
+  Tags,
 } from 'lucide-react';
 import { FilterState, ExpirationFilter } from '../types';
 import { LOCALIZACAO_LIST, OBM_LIST, STATUS_LIST } from '../data/initialData';
+import { ClassificationFilterOption } from '../utils/processGrouping';
 
 interface FilterBarProps {
   filters: FilterState;
@@ -37,6 +40,9 @@ interface FilterBarProps {
   onExportCSV: () => void;
   totalFilteredCount: number;
   locationOptions?: string[];
+  tipoOptions?: Array<{ value: string; label: string; count: number }>;
+  classificacaoOptions?: ClassificationFilterOption[];
+  isLoadingClassifications?: boolean;
   onGlobalSearch?: (term: string) => void;
   isGlobalSearching?: boolean;
   globalSearchActive?: boolean;
@@ -57,6 +63,9 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   onExportCSV,
   totalFilteredCount,
   locationOptions,
+  tipoOptions = [],
+  classificacaoOptions = [],
+  isLoadingClassifications = false,
   onGlobalSearch,
   isGlobalSearching = false,
   globalSearchActive = false,
@@ -439,6 +448,85 @@ export const FilterBar: React.FC<FilterBarProps> = ({
           </div>
         </div>
 
+        {/* Linha complementar: Tipo de Processo & Classificação da Solicitação (COSCIP) */}
+        <div className="mt-3 pt-3 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 mb-1.5">
+              <Layers className="w-3.5 h-3.5 text-teal-600" />
+              Tipo de Processo (Modificação Item de LE, CA, LE...)
+            </label>
+            <select
+              value={filters.tipoProcesso || ''}
+              onChange={(e) => handleInputChange('tipoProcesso', e.target.value)}
+              className="w-full px-2.5 py-1.5 text-xs bg-slate-50/50 border border-slate-300 rounded-md focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600 focus:border-teal-600 text-slate-800 font-medium"
+            >
+              <option value="">Todos os Tipos de Processo</option>
+              {tipoOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label} ({opt.count})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 mb-1.5">
+              <Tags className="w-3.5 h-3.5 text-teal-600" />
+              <span>Classificação / Finalidade (COSCIP: F-7, F-11, G-3, A-1–A-5...)</span>
+              {isLoadingClassifications && (
+                <Loader2 className="w-3 h-3 animate-spin text-teal-600 ml-1" />
+              )}
+            </label>
+            <select
+              value={filters.classificacao || ''}
+              onChange={(e) => handleInputChange('classificacao', e.target.value)}
+              className="w-full px-2.5 py-1.5 text-xs bg-slate-50/50 border border-slate-300 rounded-md focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600 focus:border-teal-600 text-slate-800 font-medium"
+            >
+              <option value="">Todas as Classificações</option>
+              {classificacaoOptions.some((o) => o.group === 'grupo') && (
+                <optgroup label="Grupos COSCIP (cumulativo por letra)">
+                  {classificacaoOptions
+                    .filter((o) => o.group === 'grupo')
+                    .map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
+              {classificacaoOptions.some((o) => o.group === 'divisao') && (
+                <optgroup label="Divisões / Códigos (F-7, F-11, G-3, A-2...)">
+                  {classificacaoOptions
+                    .filter((o) => o.group === 'divisao')
+                    .map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
+              {classificacaoOptions.some((o) => o.group === 'texto') && (
+                <optgroup label="Outras Descrições (DGST / Manual)">
+                  {classificacaoOptions
+                    .filter((o) => o.group === 'texto')
+                    .map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
+              {classificacaoOptions
+                .filter((o) => o.group === 'sem')
+                .map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+            </select>
+          </div>
+        </div>
+
         {/* Footer of filter bar: counters */}
         <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between text-xs text-slate-500 gap-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -461,7 +549,35 @@ export const FilterBar: React.FC<FilterBarProps> = ({
                 )}
               </span>
             )}
-            {(filters.termoBusca || filters.dataInicial || filters.dataFinal || filters.obm || filters.status || filters.localizacao || filters.vencimento !== 'todos') && (
+            {filters.tipoProcesso && (
+              <span className="inline-flex items-center gap-1 text-[11px] bg-teal-50 text-teal-900 font-semibold px-2 py-0.5 rounded border border-teal-200">
+                <span>Tipo: {tipoOptions.find((o) => o.value === filters.tipoProcesso)?.label || filters.tipoProcesso}</span>
+                <button
+                  type="button"
+                  onClick={() => handleInputChange('tipoProcesso', '')}
+                  className="hover:text-teal-700 cursor-pointer"
+                  aria-label="Remover filtro de tipo de processo"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+            {filters.classificacao && (
+              <span className="inline-flex items-center gap-1 text-[11px] bg-teal-50 text-teal-900 font-semibold px-2 py-0.5 rounded border border-teal-200">
+                <span>
+                  Class.: {classificacaoOptions.find((o) => o.value === filters.classificacao)?.badge || filters.classificacao}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleInputChange('classificacao', '')}
+                  className="hover:text-teal-700 cursor-pointer"
+                  aria-label="Remover filtro de classificação"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+            {(filters.termoBusca || filters.dataInicial || filters.dataFinal || filters.obm || filters.status || filters.localizacao || filters.tipoProcesso || filters.classificacao || filters.vencimento !== 'todos') && (
               <span className="text-[11px] bg-red-50 text-red-700 font-medium px-2 py-0.5 rounded border border-red-200/60">
                 Filtros ativos
               </span>

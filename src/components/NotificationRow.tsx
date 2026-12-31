@@ -3,6 +3,7 @@ import { BuildingNotification } from '../types';
 import { formatDateBR, formatProcesso, formatProcessoNumeroAno, calcularPrazoProcesso, resolveProcessStatusDisplay } from '../utils/helpers';
 import { cleanProcessLinkValue, ProcessLinkInfo } from '../utils/processLinks';
 import { extractDgstMilestones } from '../utils/dgstTampermonkey';
+import { resolveProcessClassification } from '../utils/processGrouping';
 import { RowExpandedDetails } from './RowExpandedDetails';
 import { ChevronDown, ChevronUp, AlertCircle, CheckCircle2, FileText, Clock, Link2, ArrowRight, CornerDownRight, Trash2 } from 'lucide-react';
 
@@ -118,6 +119,7 @@ export const NotificationRow: React.FC<NotificationRowProps> = React.memo(({
 }) => {
   const prazoInfo = calcularPrazoProcesso(notification);
   const urgency = getUrgencyClasses(notification, prazoInfo);
+  const classificationInfo = resolveProcessClassification(notification);
 
   const getLocalizacaoStyle = (loc?: string) => {
     const val = (loc || '')
@@ -314,9 +316,19 @@ export const NotificationRow: React.FC<NotificationRowProps> = React.memo(({
               <span className="font-bold text-slate-900 uppercase tracking-tight block truncate sm:whitespace-normal">
                 {notification.requerente || notification.edificacao}
               </span>
-              <span className="text-[11px] text-slate-500 block truncate mt-0.5">
-                {notification.tipoProcesso || notification.tipoDocumento || 'Processo'} – {notification.origem || notification.obm}
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                <span className="text-[11px] text-slate-500 truncate">
+                  {notification.tipoProcesso || notification.tipoDocumento || 'Processo'} – {notification.origem || notification.obm}
+                </span>
+                {classificationInfo.hasClassification && (
+                  <span
+                    title={`Classificação da solicitação (${classificationInfo.source === 'manual' ? 'Manual' : classificationInfo.source === 'finalidade' ? 'DGST Finalidade' : 'DGST Receita'}): ${classificationInfo.displayLabel}`}
+                    className="inline-flex items-center px-1.5 py-0.2 rounded border border-teal-200 bg-teal-50 text-teal-800 text-[10px] font-bold tracking-tight shrink-0"
+                  >
+                    {classificationInfo.shortBadge}
+                  </span>
+                )}
+              </div>
 
               {linkInfo?.hasAnyLink && (
                 <div className="flex flex-wrap items-center gap-1.5 mt-1.5">

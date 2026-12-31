@@ -78,6 +78,7 @@ export interface SSTProcessDetails {
   ultimoBilhete?: string; // ÚLTIMO BILHETE (data do último bilhete)
   diasUltimoBilhete?: string | number; // DIAS DO ÚLTIMO BILHETE
   listaBilhetes?: BilheteItem[]; // Coleção de bilhetes (1º bilhete, intermediários, último)
+  classificacaoSolicitacao?: string; // Classificação / Finalidade COSCIP manual ou sobrescrita (ex: F-7, G-3, A-2)
 }
 
 export interface DgstParecerHistoryItem {
@@ -122,6 +123,8 @@ export interface DgstDossierData {
 export interface DgstResumoData {
   daem?: string;
   daemRetificado?: string;
+  finalidade?: string;
+  receita?: string;
   analistaCompleto?: string;
   vistoriador?: string;
   tipoDocumentoGerado?: string;
@@ -232,6 +235,8 @@ export interface FilterState {
   obm: string;
   status: string;
   localizacao?: string;
+  tipoProcesso?: string;
+  classificacao?: string;
   vencimento: ExpirationFilter;
   ordenacaoCampo: 'dataExpedicao' | 'dataValidade' | 'numero' | 'edificacao';
   ordenacaoDirecao: 'asc' | 'desc';
