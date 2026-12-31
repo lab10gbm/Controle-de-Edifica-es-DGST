@@ -49,6 +49,7 @@ interface NotificationTableProps {
   hydratingIds?: Set<string>;
   onHydrateNotification?: (notification: BuildingNotification) => void;
   isLoadingClassifications?: boolean;
+  onRefreshClassifications?: () => void;
   onApplyTipoClassificacaoFilters?: (patch: { tipoProcesso?: string; classificacao?: string }) => void;
 }
 
@@ -158,6 +159,7 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
   hydratingIds,
   onHydrateNotification,
   isLoadingClassifications = false,
+  onRefreshClassifications,
   onApplyTipoClassificacaoFilters,
 }) => {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
@@ -755,6 +757,7 @@ export const NotificationTable: React.FC<NotificationTableProps> = React.memo(({
         activeRecords={activeNotifications}
         renderRowsTable={renderGroupedRowsTable}
         isLoadingClassifications={isLoadingClassifications}
+        onRefreshClassifications={onRefreshClassifications}
         onApplyFilters={onApplyTipoClassificacaoFilters}
         isExpanded={isGroupingExpanded}
         onToggleExpanded={() => setIsGroupingExpanded((prev) => !prev)}

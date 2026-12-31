@@ -17,15 +17,21 @@ import {
   ChevronUp,
   Clock,
   FileDown,
+  FileText,
   Filter,
   Grid3X3,
   Layers,
   ListTree,
   Loader2,
+  RefreshCw,
   Search,
   Tags,
   X,
 } from 'lucide-react';
+import {
+  buildSectionsFromBuckets,
+  generateGroupingPdfReport,
+} from '../utils/groupingReportPdf';
 
 export type GroupingMode = 'tipo' | 'classificacao' | 'cumulado';
 export type GroupingScope = 'tramitacao' | 'todos';
@@ -37,6 +43,7 @@ interface ProcessGroupingPanelProps {
   activeRecords: BuildingNotification[];
   renderRowsTable: (items: BuildingNotification[]) => React.ReactNode;
   isLoadingClassifications?: boolean;
+  onRefreshClassifications?: () => void;
   onApplyFilters?: (patch: { tipoProcesso?: string; classificacao?: string }) => void;
   isExpanded?: boolean;
   onToggleExpanded?: () => void;
@@ -124,6 +131,7 @@ export const ProcessGroupingPanel: React.FC<ProcessGroupingPanelProps> = React.m
   activeRecords,
   renderRowsTable,
   isLoadingClassifications = false,
+  onRefreshClassifications,
   onApplyFilters,
   isExpanded: controlledExpanded,
   onToggleExpanded,
@@ -145,6 +153,8 @@ export const ProcessGroupingPanel: React.FC<ProcessGroupingPanelProps> = React.m
   const [sortMode, setSortMode] = useState<GroupingSortMode>('mais_processos');
   const [visibleLimit, setVisibleLimit] = useState(40);
   const [showAllMatrixCols, setShowAllMatrixCols] = useState(false);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [generatingKey, setGeneratingKey] = useState<string | null>(null);
 
   const [expandedBucketKeys, setExpandedBucketKeys] = useState<Set<string>>(new Set());
   const [expandedSubKeys, setExpandedSubKeys] = useState<Set<string>>(new Set());
@@ -298,6 +308,86 @@ export const ProcessGroupingPanel: React.FC<ProcessGroupingPanelProps> = React.m
       else next.add(key);
       return next;
     });
+  };
+
+  const scopeLabel =
+    scope === 'tramitacao' ? 'Apenas em Tramitação' : 'Todos os Filtrados';
+
+  const handleExportFullPdf = async () => {
+    if (scopedRecords.length === 0 || isGeneratingPdf) return;
+    setIsGeneratingPdf(true);
+    setGeneratingKey('__FULL__');
+    try {
+      const activeBuckets =
+        mode === 'tipo'
+          ? tipoGroups
+          : mode === 'classificacao'
+            ? classificacaoGroups
+            : cumulativeHierarchy;
+      const sections = buildSectionsFromBuckets(activeBuckets, mode, direction);
+      const uniqueIds = new Set<string>();
+      const effectiveRecords: BuildingNotification[] = [];
+      for (const s of sections) {
+        for (const r of s.records) {
+          if (!uniqueIds.has(r.id)) {
+            uniqueIds.add(r.id);
+            effectiveRecords.push(r);
+          }
+        }
+      }
+      await generateGroupingPdfReport({
+        mode,
+        granularity,
+        scopeLabel,
+        direction,
+        searchTerm,
+        allRecords: effectiveRecords.length > 0 ? effectiveRecords : scopedRecords,
+        sections,
+        matrix: mode === 'cumulado' ? cumulativeMatrix : null,
+      });
+    } finally {
+      setIsGeneratingPdf(false);
+      setGeneratingKey(null);
+    }
+  };
+
+  const handleExportCategoryPdf = async (params: {
+    key: string;
+    title: string;
+    badge?: string;
+    subtitle?: string;
+    records: BuildingNotification[];
+    fileSlug?: string;
+  }) => {
+    if (params.records.length === 0 || isGeneratingPdf) return;
+    setIsGeneratingPdf(true);
+    setGeneratingKey(params.key);
+    try {
+      await generateGroupingPdfReport({
+        mode,
+        granularity,
+        scopeLabel,
+        direction,
+        searchTerm,
+        allRecords: params.records,
+        sections: [
+          {
+            title: params.title,
+            badge: params.badge,
+            subtitle: params.subtitle,
+            records: params.records,
+          },
+        ],
+        singleCategoryTitle: params.badge
+          ? `${params.badge} - ${params.title}`
+          : params.title,
+        singleCategorySubtitle: `Escopo: ${scopeLabel}  |  ${params.records.length} processo(s)`,
+        fileSlug: params.fileSlug || params.badge || params.title,
+      });
+    } finally {
+      setIsGeneratingPdf(false);
+      setGeneratingKey(null);
+    }
   };
 
   const renderStatsBadges = (stats: ProcessGroupBucket['stats']) => (
@@ -501,6 +591,34 @@ export const ProcessGroupingPanel: React.FC<ProcessGroupingPanelProps> = React.m
                     Todos Filtrados ({records.length})
                   </button>
                 </div>
+
+                {onRefreshClassifications && (
+                  <button
+                    type="button"
+                    onClick={onRefreshClassifications}
+                    disabled={isLoadingClassifications}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
+                    title="Reler classificações COSCIP e finalidades diretamente do banco de dados"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isLoadingClassifications ? 'animate-spin' : ''}`} />
+                    <span>Atualizar</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => void handleExportFullPdf()}
+                  disabled={scopedRecords.length === 0 || isGeneratingPdf}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 border border-red-800 rounded-lg shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
+                  title="Extrair relatório em PDF exatamente conforme o agrupamento, escopo e filtros atuais"
+                >
+                  {generatingKey === '__FULL__' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileText className="w-3.5 h-3.5" />
+                  )}
+                  <span>{generatingKey === '__FULL__' ? 'Gerando PDF...' : 'Extrair Relatório (PDF)'}</span>
+                </button>
 
                 <button
                   type="button"
@@ -765,6 +883,28 @@ export const ProcessGroupingPanel: React.FC<ProcessGroupingPanelProps> = React.m
                           </span>
                         </div>
                         <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleExportCategoryPdf({
+                                key: `cell:${selectedMatrixCell.tipoKey}||${selectedMatrixCell.clsKey}`,
+                                title: `${selectedMatrixCell.tipoLabel} x ${selectedMatrixCell.clsLabel}`,
+                                badge: selectedMatrixCell.clsBadge,
+                                records: selectedMatrixRecords,
+                                fileSlug: `${selectedMatrixCell.tipoLabel}-${selectedMatrixCell.clsBadge}`,
+                              })
+                            }
+                            disabled={isGeneratingPdf || selectedMatrixRecords.length === 0}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-md cursor-pointer disabled:opacity-50"
+                            title="Extrair PDF apenas deste cruzamento Tipo x Classificação"
+                          >
+                            {generatingKey === `cell:${selectedMatrixCell.tipoKey}||${selectedMatrixCell.clsKey}` ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <FileText className="w-3 h-3" />
+                            )}
+                            <span>PDF</span>
+                          </button>
                           {onApplyFilters && (
                             <button
                               type="button"
@@ -878,6 +1018,32 @@ export const ProcessGroupingPanel: React.FC<ProcessGroupingPanelProps> = React.m
 
                           <div className="flex flex-wrap items-center gap-2 shrink-0">
                             {renderStatsBadges(bucket.stats)}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleExportCategoryPdf({
+                                  key: `bucket:${bucket.key}`,
+                                  title: bucket.label,
+                                  badge: !isTipoBucket ? bucket.badge : undefined,
+                                  subtitle:
+                                    !isTipoBucket && bucket.rawTerms.length > 0
+                                      ? `Vocabulário: ${bucket.rawTerms.slice(0, 4).join(', ')}`
+                                      : undefined,
+                                  records: bucket.records,
+                                  fileSlug: !isTipoBucket ? bucket.badge : bucket.label,
+                                })
+                              }
+                              disabled={isGeneratingPdf || bucket.records.length === 0}
+                              title="Extrair relatório em PDF apenas desta categoria"
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-red-800 bg-red-50 hover:bg-red-100 border border-red-200 rounded-md cursor-pointer transition-colors disabled:opacity-50"
+                            >
+                              {generatingKey === `bucket:${bucket.key}` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <FileText className="w-3 h-3" />
+                              )}
+                              <span className="hidden sm:inline">PDF</span>
+                            </button>
                             {onApplyFilters && (
                               <button
                                 type="button"
@@ -946,6 +1112,31 @@ export const ProcessGroupingPanel: React.FC<ProcessGroupingPanelProps> = React.m
 
                                         <div className="flex flex-wrap items-center gap-2 shrink-0">
                                           {renderStatsBadges(sub.stats)}
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              void handleExportCategoryPdf({
+                                                key: `sub:${subKey}`,
+                                                title:
+                                                  direction === 'tipo_para_cls'
+                                                    ? `${bucket.label} x ${sub.label}`
+                                                    : `${sub.label} x ${bucket.label}`,
+                                                badge: !subIsTipo ? sub.badge : bucket.badge,
+                                                records: sub.records,
+                                                fileSlug: `${bucket.label}-${sub.badge}`,
+                                              })
+                                            }
+                                            disabled={isGeneratingPdf || sub.records.length === 0}
+                                            title="Extrair PDF apenas deste cruzamento Tipo x Classificação"
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-red-800 bg-red-50 hover:bg-red-100 border border-red-200 rounded cursor-pointer disabled:opacity-50"
+                                          >
+                                            {generatingKey === `sub:${subKey}` ? (
+                                              <Loader2 className="w-3 h-3 animate-spin" />
+                                            ) : (
+                                              <FileText className="w-3 h-3" />
+                                            )}
+                                            <span className="hidden sm:inline">PDF</span>
+                                          </button>
                                           {onApplyFilters && (
                                             <button
                                               type="button"

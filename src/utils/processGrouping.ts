@@ -304,11 +304,22 @@ export function resolveProcessClassification(item: BuildingNotification): Resolv
     ? COSCIP_GROUPS[primaryGroupLetter].label
     : 'Outras Classificações';
 
+  // Quando a finalidade vem do Conexão COSCIP no formato "<Tipo do Processo> · C-1 - Comercial 1",
+  // remove o prefixo redundante do tipo para não duplicar o nome nem o código.
+  let effectiveRaw = raw;
+  if (codes.length > 0 && raw.includes('·')) {
+    const parts = raw.split('·').map((p) => p.trim()).filter(Boolean);
+    const matchingPart = parts.find((p) => extractCoscipCodesFromText(p).length > 0);
+    if (matchingPart) {
+      effectiveRaw = matchingPart;
+    }
+  }
+
   // Monta rótulo legível preservando o vocabulário original
-  let displayLabel = raw;
+  let displayLabel = effectiveRaw;
   if (codes.length === 1) {
     const code = codes[0];
-    const cleanWithoutCode = raw
+    const cleanWithoutCode = effectiveRaw
       .replace(new RegExp(`^\\s*${code[0]}\\s*-?\\s*${code.slice(2)}\\s*[-–—:·]*\\s*`, 'i'), '')
       .trim();
     if (cleanWithoutCode) {
@@ -321,9 +332,9 @@ export function resolveProcessClassification(item: BuildingNotification): Resolv
 
   const shortBadge =
     codes.length === 0
-      ? raw.length > 22
-        ? `${raw.slice(0, 20)}…`
-        : raw
+      ? effectiveRaw.length > 22
+        ? `${effectiveRaw.slice(0, 20)}…`
+        : effectiveRaw
       : codes.length === 1
         ? codes[0]
         : `${codes[0]} +${codes.length - 1}`;

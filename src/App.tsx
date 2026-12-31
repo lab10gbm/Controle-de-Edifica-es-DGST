@@ -905,7 +905,8 @@ export default function App() {
     Map<string, DossierClassificationMeta>
   >(() => new Map());
   const [isLoadingClassifications, setIsLoadingClassifications] = useState(false);
-  const queriedDossierIdsRef = useRef<Set<string>>(new Set());
+  const [classificationRefreshTick, setClassificationRefreshTick] = useState(0);
+  const queriedDossierVersionRef = useRef<Map<string, string>>(new Map());
 
   // Active Workspace View ('listagem' | 'modelos' | 'minuta')
   const [activeView, setActiveView] = useState<'listagem' | 'modelos' | 'minuta'>('listagem');
@@ -1147,27 +1148,30 @@ export default function App() {
     return maxNum + 1;
   }, [notifications]);
 
-  // Enriquecimento leve de finalidade/receita vindas de processo_dossie_dgst sem hidratar histórico nem pareceres
+  // Enriquecimento leve de finalidade/receita vindas de processo_dossie_dgst sem hidratar histórico nem pareceres.
+  // Usa mapa versionado por (id -> atualizadoEm) para recarregar automaticamente quando ferramentas externas (ex: Conexão COSCIP) atualizam o processo.
   useEffect(() => {
     if (!canAccessDatabase) return;
     const pool = globalSearchResults !== null ? [...notifications, ...globalSearchResults] : notifications;
     const missingIds: string[] = [];
     for (const item of pool) {
       if (!item.id) continue;
-      if (queriedDossierIdsRef.current.has(item.id)) continue;
+      const versionKey = `${item.atualizadoEm || ''}::${item.temDossieDgst ? '1' : '0'}`;
+      const cachedVersion = queriedDossierVersionRef.current.get(item.id);
+      if (cachedVersion === versionKey) continue;
       if (item.dadosDgst?.finalidade || item.dgstResumo?.finalidade) {
-        queriedDossierIdsRef.current.add(item.id);
+        queriedDossierVersionRef.current.set(item.id, versionKey);
         continue;
       }
       if (item.temDossieDgst === false) {
-        queriedDossierIdsRef.current.add(item.id);
+        queriedDossierVersionRef.current.set(item.id, versionKey);
         continue;
       }
       missingIds.push(item.id);
+      queriedDossierVersionRef.current.set(item.id, versionKey);
     }
 
     if (missingIds.length === 0) return;
-    for (const id of missingIds) queriedDossierIdsRef.current.add(id);
 
     let cancelled = false;
     setIsLoadingClassifications(true);
@@ -1191,7 +1195,13 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [canAccessDatabase, notifications, globalSearchResults]);
+  }, [canAccessDatabase, notifications, globalSearchResults, classificationRefreshTick]);
+
+  const handleRefreshClassifications = useCallback(() => {
+    queriedDossierVersionRef.current.clear();
+    setClassificationRefreshTick((prev) => prev + 1);
+    addToast('info', 'Atualizando classificações', 'Relendo finalidades e classificações COSCIP do banco de dados.');
+  }, [addToast]);
 
   const enrichWithClassifications = useCallback(
     (items: BuildingNotification[]): BuildingNotification[] => {
@@ -3447,6 +3457,7 @@ export default function App() {
                 void ensureHydrated(rec);
               }}
               isLoadingClassifications={isLoadingClassifications}
+              onRefreshClassifications={handleRefreshClassifications}
               onApplyTipoClassificacaoFilters={handleApplyTipoClassificacaoFilters}
                 />
               </>
